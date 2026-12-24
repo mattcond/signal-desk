@@ -1,0 +1,22 @@
+[project]
+name = "signal-desk"
+version = "0.1.0"
+description = "Segnali giornalieri da regole forgedge, da eseguire a mano"
+requires-python = ">=3.12"
+dependencies = [
+    "forgedge==0.4.0",
+    "pandas",
+    "numpy",
+    "PyYAML",
+    "PyMySQL",
+    "cryptography",
+    "tzdata",
+    "Flask",
+    "gunicorn",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
