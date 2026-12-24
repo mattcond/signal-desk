@@ -243,9 +243,15 @@ def build_kpi(candles):
 
 def run_forge(train, symbol, args):
     from forgedge import forge, forge_preset
-    overrides = {'min_tpm': args.min_tpm, 'tpm_mode': 'floor'}
+    overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode}
+    if args.tpm_mode == 'ranged':
+        overrides['tpm_tolerance'] = args.tpm_tolerance
     disc, alpha, rule = forge_preset(args.preset, timeframe='1D', asset=symbol, **overrides)
     rule = dataclasses.replace(rule, base_params=dataclasses.replace(rule.base_params, target_hit_col='high'))
+    if args.tpm_mode == 'ranged':
+        # il preset chiederebbe al backtest più trade del centro della banda: si usa il suo bordo basso
+        floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
+        rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
     return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
                  alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
@@ -405,7 +411,10 @@ def build_parser():
     p.add_argument('--holdout-start', default='2026-01-01', help="la discovery vede solo le barre precedenti")
     p.add_argument('--csv', help="legge le candele da un CSV invece che dal database")
     p.add_argument('--preset', default='balanced', choices=['sniper', 'balanced', 'sweep', 'burst'])
-    p.add_argument('--min-tpm', type=float, default=1.0, help="attivazioni minime al mese")
+    p.add_argument('--min-tpm', type=float, default=1.0,
+                   help="attivazioni al mese: minimo con floor, centro della banda con ranged")
+    p.add_argument('--tpm-mode', default='floor', choices=['floor', 'ranged'])
+    p.add_argument('--tpm-tolerance', type=float, default=2.0, help="semi-ampiezza della banda con ranged")
     p.add_argument('--grades', default='A,B', help="gradi Alpha ammessi al backtest; all per tutti")
     p.add_argument('--min-oos-trades', type=int, default=MIN_OOS_TRADES)
     p.add_argument('--overlap-threshold', type=float, default=OVERLAP_THRESHOLD)
