@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from scripts import replay
-from signal_desk import engine, messages
+from signal_desk import bot, engine, messages
 from signal_desk.app import create_app
 from signal_desk.clock import DAY_MS as DAY, HOUR_MS as HOUR
 from signal_desk.store import ACTIVE, CLOSED
@@ -264,14 +264,45 @@ class Weekly(Base):
 
 
 class Http(Base):
-    def test_giro_e_tocco(self):
+    def test_giro(self):
         client = create_app(lambda: self.store, self.market, lambda: (self.rules, []), lambda: RUN).test_client()
         self.assertEqual(client.get('/health').status_code, 200)
-        data = client.post('/evaluate').get_json()['messages'][1]['buttons'][0]['data']
-        reply = client.post('/action', json={'data': data})
-        self.assertIn('aperta', reply.get_json()['text'])
-        for bad in ({}, {'data': 'x:comprato'}, {'data': '1:boh'}, {'data': '99:scarto'}):
-            self.assertEqual(client.post('/action', json=bad).status_code, 400)
+        self.assertEqual(len(client.post('/evaluate').get_json()['messages'][1]['buttons']), 2)
+
+
+class Bot(Base):
+    def send(self, data, chat=42, fail=()):
+        calls = []
+
+        def call(method, **params):
+            calls.append((method, params))
+            if method in fail:
+                raise OSError('rete')
+        update = {'update_id': 1, 'callback_query': {'id': '7', 'data': data,
+                                                     'message': {'message_id': 5, 'chat': {'id': chat}}}}
+        with mock.patch.dict(os.environ, {'TELEGRAM_CHAT_ID': '42'}):
+            bot.handle(update, call, lambda: self.store, self.market, RUN)
+        return calls
+
+    def test_tocco_registrato_e_tasti_tolti(self):
+        self.evaluate()
+        edit, answer = self.send('1:comprato')
+        self.assertEqual((edit[0], edit[1]['reply_markup']), ('editMessageText', {'inline_keyboard': []}))
+        self.assertEqual(answer[0], 'answerCallbackQuery')
+        self.assertEqual(self.store.rows[1]['state'], 'APERTA')
+
+    def test_altra_chat_ignorata(self):
+        self.evaluate()
+        self.assertEqual(self.send('1:comprato', chat=999), [])
+        self.assertEqual(self.store.rows[1]['state'], 'PROPOSTA')
+
+    def test_errori_avvisano_senza_fermarsi(self):
+        self.evaluate()
+        with self.assertLogs('signal_desk.bot'):
+            for bad in ('99:scarto', '1:boh', 'x'):
+                self.assertTrue(self.send(bad)[0][1]['show_alert'])
+            self.assertEqual(len(self.send('1:comprato', fail=('editMessageText',))), 2)
+        self.assertEqual(self.store.rows[1]['state'], 'APERTA')
 
 
 class Prices(unittest.TestCase):

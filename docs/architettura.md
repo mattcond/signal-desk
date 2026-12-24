@@ -66,9 +66,10 @@ flowchart LR
     C[(candele 1d e 1h)] --> SD
     S[(simboli)] --> SD
     R[regole abilitate<br/>cartella] --> SD
-    N8N[n8n] -->|"ogni mattina /evaluate<br/>al tocco /action"| SD[signal_desk]
+    N8N[n8n] -->|"ogni mattina /evaluate"| SD[signal_desk]
     SD <--> P[(positions)]
-    N8N <--> TG[Telegram]
+    N8N -->|messaggi| TG[Telegram]
+    SD -->|legge i tocchi| TG
 ```
 
 ### Sorgenti, in sola lettura
@@ -104,14 +105,16 @@ cambiare catalogo non tocca quelle aperte.
 |---|---|
 | `GET /health` | servizio vivo |
 | `POST /evaluate` | valuta operazioni aperte e nuovi segnali, restituisce i messaggi con i tasti |
-| `POST /action` | registra il tocco di un tasto, restituisce il messaggio aggiornato |
 
 Il servizio non è esposto su internet: lo chiama solo n8n, sulla rete Docker.
 
 ### n8n
-Due flussi pronti da importare in `n8n/`: uno a orario (`/evaluate` e invio), uno sul tocco dei tasti (`/action` e modifica del messaggio). Il bot
-Telegram esiste già e n8n è raggiungibile in HTTPS. Il flusso dei tasti accetta solo la chat dell'utente. Se una
-chiamata fallisce, n8n manda un messaggio di errore.
+Un flusso pronto da importare in `n8n/`: a orario chiama `/evaluate` e invia i messaggi. Se la chiamata fallisce, manda
+un messaggio di errore.
+
+### Tasti
+Il container `signal_desk_bot` chiede a Telegram i nuovi tocchi, li registra e aggiorna il messaggio. Accetta solo la chat
+dell'utente. Usa solo connessioni in uscita, quindi non serve esporre nulla né configurare webhook.
 
 ### Estrazione
 `scripts/mine_rules.py` (uso nel README):

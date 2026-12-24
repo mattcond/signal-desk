@@ -25,13 +25,13 @@ docker compose up -d --build
 docker compose exec signal_desk python -m scripts.mine_rules --dry-run    # controlla database e candele
 ```
 
-**3. n8n.** Importare i due flussi in `n8n/` e, in ciascuno:
+**3. n8n.** Importare `n8n/giro_quotidiano.json`, poi:
 - nel nodo *Configurazione* scrivere `chat_id` e l'indirizzo del servizio (nome del container e porta 8000);
 - nei nodi Telegram scegliere le credenziali del bot;
 - attivare il flusso.
 
-Telegram consente un solo webhook per bot: se un altro flusso attivo usa già un *Telegram Trigger* con lo stesso bot,
-serve un bot dedicato.
+**4. Tasti.** Li ascolta il container `signal_desk_bot`, con il token e la chat indicati in `.env`. Usa solo connessioni in
+uscita. Il bot non deve avere un webhook: nessun flusso n8n attivo con un *Telegram Trigger* sullo stesso bot.
 
 ## Uso
 
