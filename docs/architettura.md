@@ -1,6 +1,6 @@
 # signal-desk: processo operativo e architettura
 
-> Stato: la fase 0 è scritta (`scripts/mine_rules.py`, `scripts/replay.py`); il resto è ancora piano.
+> Stato: le fasi 0 e 1 sono scritte; la fase 2 è ancora piano. Installazione e uso nel README.
 
 ## Obiettivo
 
@@ -19,7 +19,7 @@ Principio: **keep simple BUT smart** (vedi `CLAUDE.md`).
 2. Il report mostra per ogni regola i risultati fuori campione e il replay "come si opera" (vedi Fase 0).
 3. L'utente abilita le regole che lo convincono. Le operazioni già aperte restano con la loro regola.
 
-### Ogni giorno alle 8 (Europe/Rome)
+### Ogni giorno alle 8:05 (Europe/Rome)
 1. n8n chiama `signal_desk`.
 2. Prima le operazioni aperte: target toccato, scadenza, limite di acquisto eseguito o scaduto.
 3. Poi i nuovi segnali, calcolati sulla candela 1d chiusa alle 00:00 UTC.
@@ -35,12 +35,12 @@ soli. Dopo il tocco il messaggio si aggiorna e i tasti spariscono.
 | Nuovo segnale | "#12 COMPRA BTCUSDC a mercato, circa 100.000. Limite di vendita a 104.000. Scade il 21/01" | Comprato · Scarto |
 | Target toccato | "#12: il prezzo ha superato 104.000, il limite dovrebbe essere eseguito" | Venduta · Ancora aperta |
 | Scadenza | "#12 scaduta: annulla il limite e vendi a mercato" | Venduta |
-| Riepilogo | operazioni aperte, limiti e scadenze | Ho chiuso #12 |
+| Aperta, niente da fare | "#12: limite di vendita 104.000, scade il 21/01" | Ho chiuso #12 |
 
 - Se l'utente non tocca nulla, il giorno dopo gli stessi tasti vengono riproposti e non arrivano nuovi segnali su quel
   simbolo.
 - Regole con ingresso a limite: in più "il limite di acquisto risulta eseguito, confermi?" oppure "scaduto, annullalo".
-- Una volta a settimana: riepilogo delle operazioni chiuse.
+- Il lunedì: riepilogo delle operazioni chiuse.
 
 ## Regole operative
 
@@ -89,12 +89,15 @@ tabelle sorgente. **Una tabella**, `positions`, una riga per operazione:
 
 | Campo | Contenuto |
 |---|---|
-| identificativo | il numero che compare nei messaggi |
-| segnale | simbolo, regola, data della barra (unica per simbolo e data) |
-| entrata | tipo di ordine, prezzo, istante |
-| uscita prevista | prezzo del limite, scadenza |
-| stato | proposta, in attesa, aperta, chiusa a target, chiusa a scadenza, chiusa a mano, scartata, scaduta |
-| uscita | prezzo, istante |
+| `id` | il numero che compare nei messaggi |
+| `symbol`, `rule_id`, `bar_time` | il segnale (unico per simbolo e candela) |
+| `state` | `PROPOSTA`, `IN_ATTESA` (limite di acquisto inserito), `APERTA`, `CHIUSA_TARGET`, `CHIUSA_SCADENZA`, `CHIUSA_MANO`, `SCARTATA`, `SCADUTA` (limite mai eseguito) |
+| `entry_*` | tipo di ordine, prezzo, istante, validità del limite di acquisto |
+| `target_price`, `expires_at` | uscita prevista |
+| `exit_price`, `exit_time` | uscita |
+
+Gli istanti sono in millisecondi UTC, come nelle candele. La riga contiene tutto ciò che serve a chiudere l'operazione:
+cambiare catalogo non tocca quelle aperte.
 
 ### Servizio
 | Endpoint | Uso |
@@ -106,7 +109,7 @@ tabelle sorgente. **Una tabella**, `positions`, una riga per operazione:
 Il servizio non è esposto su internet: lo chiama solo n8n, sulla rete Docker.
 
 ### n8n
-Due flussi: uno a orario (`/evaluate` e invio), uno sul tocco dei tasti (`/action` e modifica del messaggio). Il bot
+Due flussi pronti da importare in `n8n/`: uno a orario (`/evaluate` e invio), uno sul tocco dei tasti (`/action` e modifica del messaggio). Il bot
 Telegram esiste già e n8n è raggiungibile in HTTPS. Il flusso dei tasti accetta solo la chat dell'utente. Se una
 chiamata fallisce, n8n manda un messaggio di errore.
 

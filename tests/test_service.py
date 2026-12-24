@@ -1,0 +1,283 @@
+"""Il servizio: giro quotidiano e tasti, con tabella e candele in memoria (prezzi piatti a 100)."""
+
+import unittest
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+
+from scripts import replay
+from signal_desk import engine, messages
+from signal_desk.app import create_app
+from signal_desk.clock import DAY_MS as DAY, HOUR_MS as HOUR
+from signal_desk.store import ACTIVE, CLOSED
+
+
+def ms(*args):
+    return int(datetime(*args, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+START = ms(2026, 1, 1)
+BAR = ms(2026, 1, 6)                       # martedì: candela del segnale
+RUN = BAR + DAY + 7 * HOUR                 # mercoledì, le 8 di Roma
+
+
+class MemoryStore:
+    def __init__(self):
+        self.rows = {}
+
+    def active(self):
+        return [dict(r) for r in self.rows.values() if r['state'] in ACTIVE]
+
+    def get(self, i):
+        return dict(self.rows[i]) if i in self.rows else None
+
+    def has_signal(self, symbol, bar_time):
+        return any(r['symbol'] == symbol and r['bar_time'] == bar_time for r in self.rows.values())
+
+    def closed_since(self, when):
+        return [dict(r) for r in self.rows.values() if r['state'] in CLOSED and r['exit_time'] >= when]
+
+    def insert(self, row):
+        i = len(self.rows) + 1
+        self.rows[i] = {'exit_price': None, 'exit_time': None, **row, 'id': i}
+        return i
+
+    def update(self, i, expected, **changes):
+        if self.rows[i]['state'] != expected:
+            return False
+        self.rows[i].update(changes)
+        return True
+
+
+class Market:
+    """Candele piatte a 100 per tutti i simboli; `now` decide quali sono già chiuse."""
+
+    def __init__(self, symbols=('AAA',)):
+        self.names, self.now, self.changes, self.stale = list(symbols), RUN, {}, set()
+
+    def symbols(self):
+        return self.names
+
+    def kpi(self, candles):
+        return candles
+
+    def candles(self, symbol, timeframe, since=0):
+        step = DAY if timeframe == '1d' else HOUR
+        end = self.now - (3 * DAY if symbol in self.stale else 0)
+        times = [t for t in range(START, end - step + 1, step) if t >= since]
+        frame = pd.DataFrame({'open_time': np.array(times, dtype=np.int64)})
+        for column in ('open', 'high', 'low', 'close'):
+            frame[column] = [self.changes.get((timeframe, t), {}).get(column, 100.0) for t in times]
+        return frame
+
+
+class Fires:
+    """Evento finto: attivo solo sulle candele indicate."""
+
+    def __init__(self, *bars):
+        self.bars = bars
+
+    def apply(self, frame):
+        return frame['open_time'].isin(self.bars).astype(float)
+
+
+def rule(alpha_id='R1', bars=(BAR,), expectancy=0.01, **over):
+    return {'alpha_id': alpha_id, 'candidate': Fires(*bars), 'data_first': START, 'entry_mode': 'market',
+            'buy_drop_pct': 0.02, 'buy_delay_bar': 1, 'buy_price_anchor': 'close', 'sell_pct': 0.05, 'target_h': 2,
+            'fee': 0.001, 'walk_forward': {'expectancy': expectancy}, **over}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.store, self.market = MemoryStore(), Market()
+        self.rules = {'AAA': [rule()]}
+
+    def evaluate(self, now=RUN):
+        self.market.now = now
+        return engine.evaluate(self.store, self.market, (self.rules, []), now)
+
+    def tap(self, data, now=RUN + HOUR):
+        self.market.now = now
+        i, action = data.split(':')
+        return engine.act(self.store, self.market, int(i), action, now)
+
+    def buttons(self, message):
+        return [b['data'] for b in message['buttons']]
+
+
+class DailyRun(Base):
+    def test_un_segnale_con_i_due_tasti(self):
+        head, proposal = self.evaluate()
+        self.assertIn('Un nuovo segnale', head['text'])
+        self.assertIn('<code>105</code>', proposal['text'])
+        self.assertEqual(self.buttons(proposal), ['1:comprato', '1:scarto'])
+
+    def test_senza_segnali_arriva_comunque_un_messaggio(self):
+        self.rules = {'AAA': [rule(bars=())]}
+        out = self.evaluate()
+        self.assertEqual(len(out), 1)
+        self.assertIn('Nessun segnale', out[0]['text'])
+
+    def test_rilanciato_lo_stesso_giorno_non_duplica(self):
+        self.evaluate()
+        self.assertEqual(self.buttons(self.evaluate()[1]), ['1:comprato', '1:scarto'])
+        self.tap('1:scarto')
+        self.assertEqual(len(self.evaluate()), 1)
+        self.assertEqual(len(self.store.rows), 1)
+
+    def test_candele_vecchie_saltano_solo_quel_simbolo(self):
+        self.market = Market(('AAA', 'BBB'))
+        self.market.stale = {'AAA'}
+        self.rules = {'AAA': [rule()], 'BBB': [rule()]}
+        out = self.evaluate()
+        self.assertIn('AAA: candele 1d non aggiornate', out[0]['text'])
+        self.assertIn('BBB', out[1]['text'])
+
+    def test_al_massimo_tre_le_migliori(self):
+        names = ('AAA', 'BBB', 'CCC', 'DDD')
+        self.market = Market(names)
+        self.rules = {n: [rule(expectancy=e)] for n, e in zip(names, (0.01, 0.04, 0.03, 0.02))}
+        out = self.evaluate()
+        self.assertEqual([r['symbol'] for r in self.store.rows.values()], ['BBB', 'CCC', 'DDD'])
+        self.assertIn('Segnale anche su AAA', out[0]['text'])
+
+    def test_fra_piu_regole_vince_la_migliore(self):
+        self.rules = {'AAA': [rule('R1', expectancy=0.01), rule('R2', expectancy=0.03),
+                              rule('R3', bars=(), expectancy=0.9)]}
+        self.evaluate()
+        self.assertEqual(self.store.rows[1]['rule_id'], 'R2')
+
+    def test_ogni_messaggio_ha_al_massimo_due_tasti(self):
+        self.evaluate()
+        self.tap('1:comprato')
+        self.market.changes[('1h', RUN + DAY)] = {'high': 110.0}
+        for now in (RUN + 2 * DAY, RUN + 5 * DAY):
+            self.assertTrue(all(len(m['buttons']) <= 2 for m in self.evaluate(now)))
+
+
+class MarketTrade(Base):
+    def test_target_toccato_lo_conferma_l_utente(self):
+        self.evaluate()
+        self.assertEqual(self.tap('1:comprato')['buttons'], [])
+        self.market.changes[('1h', RUN + 5 * HOUR)] = {'high': 106.0}
+        self.assertEqual(self.buttons(self.evaluate(RUN + DAY)[1]), ['1:target', '1:aperta'])
+        self.assertEqual(self.store.rows[1]['state'], 'APERTA')
+        self.assertIn('+4.80%', self.tap('1:target', RUN + DAY)['text'])
+        self.assertEqual(self.store.rows[1]['state'], 'CHIUSA_TARGET')
+
+    def test_ancora_aperta_non_ripropone_lo_stesso_tocco(self):
+        self.evaluate()
+        self.tap('1:comprato')
+        self.market.changes[('1h', RUN + DAY - HOUR)] = {'high': 106.0}
+        self.evaluate(RUN + DAY)
+        self.tap('1:aperta', RUN + DAY)
+        self.assertEqual(self.buttons(self.evaluate(RUN + 2 * DAY)[1]), ['1:chiusa'])
+
+    def test_scadenza_al_prezzo_del_momento(self):
+        self.evaluate()
+        self.tap('1:comprato')
+        day = RUN + 3 * DAY
+        self.assertEqual(self.buttons(self.evaluate(day - DAY)[1]), ['1:chiusa'])
+        self.assertEqual(self.buttons(self.evaluate(day)[1]), ['1:scadenza'])
+        self.market.changes[('1h', day - HOUR)] = {'close': 97.0}
+        self.tap('1:scadenza', day)
+        self.assertEqual((self.store.rows[1]['state'], self.store.rows[1]['exit_price']), ('CHIUSA_SCADENZA', 97.0))
+
+    def test_tasto_vecchio_o_doppio_non_cambia_nulla(self):
+        self.evaluate()
+        self.tap('1:scarto')
+        self.assertIn('scartata', self.tap('1:comprato')['text'])
+        self.assertEqual(self.store.rows[1]['state'], 'SCARTATA')
+
+    def test_simbolo_occupato_niente_nuovi_segnali(self):
+        self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY))]}
+        self.evaluate()
+        self.tap('1:comprato')
+        self.evaluate(RUN + DAY)
+        self.assertEqual(len(self.store.rows), 1)
+
+
+class LimitTrade(Base):
+    def setUp(self):
+        super().setUp()
+        self.rules = {'AAA': [rule(entry_mode='limit', buy_delay_bar=2)]}
+
+    def test_eseguito_e_confermato(self):
+        self.assertIn('Limite di acquisto a <code>98</code>', self.evaluate()[1]['text'])
+        self.tap('1:comprato')
+        self.assertEqual(self.store.rows[1]['state'], 'IN_ATTESA')
+        fill = RUN + 4 * HOUR
+        self.market.changes[('1h', fill)] = {'low': 97.0}
+        self.assertEqual(self.buttons(self.evaluate(RUN + DAY)[1]), ['1:eseguito', '1:attendi'])
+        self.tap('1:eseguito', RUN + DAY)
+        row = self.store.rows[1]
+        self.assertEqual((row['state'], row['entry_time'], row['expires_at']), ('APERTA', fill, RUN + 3 * DAY))
+
+    def test_mai_eseguito_si_annulla(self):
+        self.evaluate()
+        self.tap('1:comprato')
+        self.assertEqual(self.evaluate(RUN + DAY)[1]['buttons'], [])
+        self.assertEqual(self.buttons(self.evaluate(RUN + 2 * DAY)[1]), ['1:annullato', '1:eseguito'])
+        self.tap('1:annullato', RUN + 2 * DAY)
+        self.assertEqual(self.store.rows[1]['state'], 'SCADUTA')
+
+
+class SameAsReplay(Base):
+    """Il servizio e il replay della fase 0 devono raccontare la stessa operazione."""
+
+    def compare(self, over, taps):
+        self.rules = {'AAA': [rule(**over)]}
+        self.evaluate()
+        for data, now in taps:
+            self.tap(data, now)
+        self.market.now = RUN + 6 * DAY
+        r = self.rules['AAA'][0]
+        res = replay.replay_signal(replay.Hourly(self.market.candles('AAA', '1h')), BAR, 100.0, r)
+        row = self.store.rows[1]
+        self.assertEqual(row['entry_price'], res['entry'])
+        self.assertEqual(row['exit_price'], res['exit'])
+        self.assertAlmostEqual(messages.net(row), res['net'])
+        return row, res
+
+    def test_mercato_a_scadenza(self):
+        row, res = self.compare({}, [('1:comprato', RUN), ('1:scadenza', RUN + 3 * DAY)])
+        self.assertEqual(row['expires_at'], res['end'])
+
+    def test_limite_e_target(self):
+        self.market.changes = {('1h', RUN + 2 * HOUR): {'low': 97.0}, ('1h', RUN + 30 * HOUR): {'high': 120.0}}
+        self.compare({'entry_mode': 'limit'}, [('1:comprato', RUN), ('1:eseguito', RUN + DAY),
+                                               ('1:target', RUN + 2 * DAY)])
+
+
+class Weekly(Base):
+    def test_solo_il_lunedi(self):
+        self.evaluate()
+        self.tap('1:comprato')
+        self.tap('1:chiusa')
+        monday = RUN + 5 * DAY
+        self.assertIn('Settimana', self.evaluate(monday)[-1]['text'])
+        self.assertIn('1 chiuse', self.evaluate(monday)[-1]['text'])
+        self.assertNotIn('Settimana', self.evaluate(monday + DAY)[-1]['text'])
+
+
+class Http(Base):
+    def test_giro_e_tocco(self):
+        client = create_app(lambda: self.store, self.market, lambda: (self.rules, []), lambda: RUN).test_client()
+        self.assertEqual(client.get('/health').status_code, 200)
+        data = client.post('/evaluate').get_json()['messages'][1]['buttons'][0]['data']
+        reply = client.post('/action', json={'data': data})
+        self.assertIn('aperta', reply.get_json()['text'])
+        for bad in ({}, {'data': 'x:comprato'}, {'data': '1:boh'}, {'data': '99:scarto'}):
+            self.assertEqual(client.post('/action', json=bad).status_code, 400)
+
+
+class Prices(unittest.TestCase):
+    def test_formato(self):
+        self.assertEqual([messages.price(v) for v in (103999.6, 1234567.0, 2.134567, 0.00001234567)],
+                         ['<code>104000</code>', '<code>1234567</code>', '<code>2.13457</code>',
+                          '<code>0.00001234567</code>'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -43,7 +43,6 @@ import argparse
 import dataclasses
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -55,6 +54,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from scripts import replay
+from signal_desk.data import build_kpi, list_symbols, normalize, read_candles, signal_of
 
 DATE_FORMATS = ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S')
 TIMEFRAME_MS = {'m': 60_000, 'h': 3_600_000, 'd': 86_400_000, 'w': 7 * 86_400_000}
@@ -63,8 +63,6 @@ MIN_HOLDOUT_BARS = 180       # sei mesi
 MAX_GAP_FRACTION = 0.01      # oltre l'1% di barre mancanti si ferma (--allow-gaps per andare avanti)
 OVERLAP_THRESHOLD = 0.70     # due regole con segnali sovrapposti più di così sono duplicate
 MIN_OOS_TRADES = 20
-CANDLE_COLUMNS = ['open_time', 'open', 'high', 'low', 'close', 'volume']
-TABLE_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$')
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -178,68 +176,12 @@ def read_candles_csv(path, symbol, timeframe):
     import pandas as pd
     df = pd.read_csv(path, sep=None, engine='python')
     df = df[(df['symbol'] == symbol) & (df['timeframe'] == timeframe)]
-    return _normalize(df)
-
-
-def table_name(variable, default):
-    """Nome di tabella (anche schema.tabella) da variabile d'ambiente, controllato perché finisce nella query."""
-    name = os.environ.get(variable) or default
-    if not TABLE_NAME.match(name):
-        raise ValueError(f"{variable}: nome di tabella non valido")
-    return name
-
-
-def query(sql, params=()):
-    """Una SELECT sul database. Ritorna le righe come dizionari."""
-    import pymysql
-    missing = [v for v in ('DB_HOST', 'DB_USER', 'DB_NAME') if not os.environ.get(v)]
-    if missing:
-        raise ValueError(f"variabili d'ambiente mancanti: {', '.join(missing)} (vedi .env.example)")
-    conn = pymysql.connect(host=os.environ['DB_HOST'], port=int(os.environ.get('DB_PORT') or 3306),
-                           user=os.environ['DB_USER'], password=os.environ.get('DB_PASSWORD', ''),
-                           database=os.environ['DB_NAME'], cursorclass=pymysql.cursors.DictCursor)
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute(sql, params)
-            return cursor.fetchall()
-    finally:
-        conn.close()
-
-
-def read_candles_db(symbol, timeframe):
-    """Candele chiuse dalla tabella delle candele."""
-    import pandas as pd
-    rows = query(f"SELECT {', '.join(CANDLE_COLUMNS)} FROM {table_name('CANDLE_TABLE', 'candle')} "
-                 "WHERE symbol = %s AND timeframe = %s AND close_time < %s ORDER BY open_time",
-                 (symbol, timeframe, int(time.time() * 1000)))
-    return _normalize(pd.DataFrame(list(rows)))
-
-
-def _normalize(df):
-    if df.empty:
-        return df
-    df = df.sort_values('open_time').drop_duplicates('open_time')
-    out = df[CANDLE_COLUMNS].copy()
-    for col in CANDLE_COLUMNS[1:]:
-        out[col] = out[col].astype(float)           # il database restituisce Decimal
-    out['open_time'] = out['open_time'].astype('int64')
-    return out.reset_index(drop=True)
-
-
-def list_symbols_db():
-    rows = query(f"SELECT DISTINCT symbol FROM {table_name('SYMBOL_TABLE', 'symbols')} ORDER BY symbol")
-    return [r['symbol'] for r in rows]
+    return normalize(df)
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # Mining (richiede forgedge)
 # ---------------------------------------------------------------------------------------------------------------
-
-def build_kpi(candles):
-    """KPI Table dall'intera storia: gli indicatori sono causali, la discovery ne vedrà solo la parte < holdout."""
-    from forgedge import build_features, candle_features
-    return candle_features(build_features(candles, timestamp_col='open_time'))
-
 
 def run_forge(train, symbol, args):
     from forgedge import forge, forge_preset
@@ -256,11 +198,6 @@ def run_forge(train, symbol, args):
     return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
                  alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
                  n_jobs=args.n_jobs, progress=True, run_registry=False)
-
-
-def signal_of(candidate, kpi):
-    frame = kpi.copy()
-    return candidate.apply(frame).fillna(0).to_numpy(dtype=bool)
 
 
 def candidates_of(result, kpi_train):
@@ -455,7 +392,7 @@ def main(argv=None):
                 df = pd.read_csv(args.csv, sep=None, engine='python', usecols=['symbol', 'timeframe'])
                 symbols = sorted(df[df['timeframe'] == '1d']['symbol'].unique())
             else:
-                symbols = list_symbols_db()
+                symbols = list_symbols()
     except ValueError as e:
         print(f"Errore: {e}", file=sys.stderr)
         return 1
@@ -480,7 +417,7 @@ def main(argv=None):
     for symbol in symbols:
         try:
             read = (lambda tf: read_candles_csv(args.csv, symbol, tf)) if args.csv \
-                else (lambda tf: read_candles_db(symbol, tf))
+                else (lambda tf: read_candles(symbol, tf))
             daily, hours = read('1d'), read('1h')
             if args.dry_run:
                 max_gap = None if args.allow_gaps else MAX_GAP_FRACTION

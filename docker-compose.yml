@@ -1,0 +1,17 @@
+# Nessuna porta pubblicata: il servizio non ha autenticazione e lo chiama solo n8n, sulla stessa rete Docker.
+services:
+  signal_desk:
+    build: .
+    container_name: signal_desk
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./rules:/app/rules
+      - ./reports:/app/reports
+    networks:
+      - shared
+
+networks:
+  shared:
+    external: true
+    name: ${DOCKER_NETWORK:?indicare in .env la rete Docker di n8n e MySQL}

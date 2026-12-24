@@ -15,6 +15,8 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 
+from signal_desk import data
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -120,15 +122,15 @@ class Selection(unittest.TestCase):
 class Sources(unittest.TestCase):
     def test_table_name_is_validated(self):
         with mock.patch.dict(os.environ, {'CANDLE_TABLE': 'qhf_db.candle'}):
-            self.assertEqual(mr.table_name('CANDLE_TABLE', 'candle'), 'qhf_db.candle')
+            self.assertEqual(data.table_name('CANDLE_TABLE', 'candle'), 'qhf_db.candle')
         with mock.patch.dict(os.environ, {'CANDLE_TABLE': 'candle; DROP TABLE x'}):
             with self.assertRaises(ValueError):
-                mr.table_name('CANDLE_TABLE', 'candle')
+                data.table_name('CANDLE_TABLE', 'candle')
 
     def test_missing_database_settings(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, 'DB_HOST'):
-                mr.query('SELECT 1')
+                data.query('SELECT 1')
 
 
 class CsvReading(unittest.TestCase):
@@ -146,7 +148,7 @@ class CsvReading(unittest.TestCase):
         finally:
             os.unlink(f.name)
         self.assertEqual(list(df['open_time']), [T0, T0 + HOUR, T0 + 2 * HOUR])
-        self.assertEqual(list(df.columns), mr.CANDLE_COLUMNS)
+        self.assertEqual(list(df.columns), data.CANDLE_COLUMNS)
 
 
 if __name__ == '__main__':

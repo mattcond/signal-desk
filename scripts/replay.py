@@ -12,23 +12,11 @@ Qui invece:
 Solo long. Nessuna dipendenza da forgedge: sono funzioni pure su array.
 """
 
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
-
 import numpy as np
 
-HOUR_MS = 3_600_000
-DAY_MS = 24 * HOUR_MS
-RUN_HOUR = 8
-TIMEZONE = 'Europe/Rome'
+from signal_desk.clock import DAY_MS, HOUR_MS, RUN_HOUR, TIMEZONE, run_time_ms
+
 TOLERANCE_MS = 6 * HOUR_MS   # oltre questo buco nelle 1h il segnale non si può rigiocare
-
-
-def run_time_ms(utc_day_ms, hour=RUN_HOUR, tz=TIMEZONE):
-    """Istante (ms) del giro delle `hour` locali nel giorno che inizia, in UTC, a `utc_day_ms`."""
-    day = datetime.fromtimestamp(utc_day_ms / 1000, tz=timezone.utc)
-    local = datetime(day.year, day.month, day.day, hour, tzinfo=ZoneInfo(tz))
-    return int(local.timestamp() * 1000)
 
 
 class Hourly:
