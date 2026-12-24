@@ -48,7 +48,9 @@ docker compose exec signal_desk python -m scripts.mine_rules
   scegliere `MAX_PER_SYMBOL` in `.env`; `tot` e `dd` sono in multipli dell'importo di una operazione, `max_open` è
   quante ne servono insieme.
 - `rules/<run>/<simbolo>/manifest.yaml`: il catalogo. Per usare una regola mettere `enabled: true`; per smettere, `false`.
-  Vale dal giro successivo, senza riavvii. Le operazioni già aperte non cambiano.
+  Vale dal giro successivo, senza riavvii. Le operazioni già aperte non cambiano. Contiene solo le regole positive e con
+  almeno 10 operazioni nell'holdout (`--min-holdout-trades`; `--no-holdout-filter` per averle tutte): le altre restano in
+  `rules.csv`, con `exported` falso. È un veto, non una garanzia.
 
 I pickle in `rules/` eseguono codice quando vengono letti: usare solo cataloghi estratti da te.
 
