@@ -227,3 +227,6 @@ rules/*
 !rules/.gitkeep
 reports/*
 !reports/.gitkeep
+
+# le versioni sono fissate in requirements.txt
+uv.lock

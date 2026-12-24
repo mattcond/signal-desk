@@ -59,6 +59,8 @@ segnali.
 ## Sviluppo
 
 ```bash
-pip install -r requirements.txt pytest
-python -m pytest tests
+uv run python -m pytest tests                                                # crea da solo l'ambiente
+uv pip compile pyproject.toml --python-version 3.12 --universal --upgrade -o requirements.txt    # aggiorna le versioni
 ```
+
+Le dipendenze si dichiarano in `pyproject.toml`; `requirements.txt` ne fissa le versioni e lo genera uv.

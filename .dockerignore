@@ -2,3 +2,6 @@
 .git
 rules
 reports
+.venv
+uv.lock
+tests
