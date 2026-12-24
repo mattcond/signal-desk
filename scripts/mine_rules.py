@@ -1,80 +1,48 @@
 r"""
-Mining di regole con forgedge sulle candele di QHF, con un periodo di holdout mai visto dalla discovery.
+Fase 0: mining di regole 1d con forgedge, con un periodo di holdout mai visto dalla discovery, e replay
+"come si opera" (scripts/replay.py).
 
 Per ogni simbolo:
 
-1. legge le candele chiuse (dal database di QHF, oppure da un CSV con lo stesso formato dell'export della tabella
-   `candle`);
-2. costruisce la KPI Table con `forgedge.kpi_builder` (opzionalmente anche con indicatori su timeframe superiori);
-3. lancia `forgedge.forge()` **solo sulle barre precedenti a --holdout-start**: soglie degli eventi, orizzonti e
-   parametri operativi sono scelti lì e poi non cambiano;
-4. esporta le regole EDGE/PARTIAL-EDGE (`export_rules`: evento in pickle, parametri operativi in YAML, ricetta KPI),
-   scartando quelle che il Rule Registry di forgedge (M4) marca come duplicate: segnali sovrapposti oltre
-   --overlap-threshold con una regola dal profit factor più alto;
-5. rigioca ogni regola esportata sul periodo di holdout (`run_backtest`, con i parametri esportati) e scrive i
-   risultati accanto a quelli in-sample.
+1. legge le candele chiuse 1d e 1h dalla tabella delle candele (o da un CSV con le stesse colonne);
+2. costruisce la KPI Table 1d con `forgedge.kpi_builder`;
+3. lancia `forgedge.forge()` **solo sulle barre precedenti a --holdout-start**, con il target preso al tocco
+   (`target_hit_col="high"`, come un limite di vendita lasciato sul book);
+4. tiene le regole EDGE/PARTIAL-EDGE solo long, con almeno --min-oos-trades trade fuori campione (walk-forward),
+   expectancy netta positiva e non duplicate (segnali sovrapposti oltre --overlap-threshold con una regola migliore);
+5. rigioca ogni regola tenuta come si opererà davvero: acquisto alle 8 di Roma, limite di vendita subito attivo;
+6. scrive il catalogo in <rules-dir>/<run-id>/<simbolo>/ (tutte le regole con `enabled: false`: le abiliti tu) e il
+   report in <reports-dir>/<run-id>/<simbolo>/.
 
-Non scrive nel database di QHF e non chiama l'exchange. Non è un modulo del live: forgedge non è una dipendenza di
-QHF (`pip install forgedge`, oppure `pip install -e <checkout di forgedge>`), e un run completo su 1h con ~30k barre
-richiede alcuni GB di RAM e 15-20 minuti con --n-jobs 2 (misurato su 4 core; il default è 4). Con più simboli ogni simbolo gira in un
-processo separato, così la memoria si libera a ogni giro.
+Non scrive nel database e non chiama l'exchange.
 
-Uso, dalla radice della repo (database: serve l'ambiente di QHF, vedi docs/Configurazione.md):
+Dal database (variabili d'ambiente in .env.example; bastano permessi di SELECT sulle due tabelle):
 
-    python -m scripts.mine_rules --symbol ADAUSDC --holdout-start 2026-01-01
-    python -m scripts.mine_rules --symbol ADAUSDC --symbol SOLUSDC --holdout-start 2026-01-01 --out-dir runs/mining
+    python -m scripts.mine_rules                        # tutti i simboli della tabella dei simboli
+    python -m scripts.mine_rules --symbol BTCUSDC
 
-Da un export CSV delle candele (colonne symbol;timeframe;open_time;close_time;open;high;low;close;volume;server_time):
+Da CSV (colonne symbol;timeframe;open_time;open;high;low;close;volume, con righe 1d e 1h):
 
-    python -m scripts.mine_rules --csv candle.csv --symbol ADAUSDC --holdout-start 2026-01-01
+    python -m scripts.mine_rules --csv candle.csv --symbol BTCUSDC
 
-Opzioni:
-    --symbol S           simbolo da analizzare (si può ripetere). Senza: tutti i simboli attivi (database) o tutti
-                         quelli del CSV
-    --timeframe T        timeframe delle candele (default 1h)
-    --holdout-start D    inizio dell'holdout, UTC (YYYY-MM-DD o "YYYY-MM-DD HH:MM"). La discovery vede solo le
-                         barre con open_time < D. Obbligatoria: senza holdout non c'è modo di sapere se le regole
-                         valgono
-    --csv FILE           legge le candele da FILE invece che dal database
-    --preset P           preset di forgedge: sniper, balanced (default), sweep, burst
-    --min-tpm N          centro della banda di attivazione in episodi/mese (default 7)
-    --tpm-tolerance N    semi-ampiezza della banda (default 3: 4-10 episodi/mese). --tpm-mode floor la ignora
-    --tpm-mode M         ranged (default) o floor (min_tpm è un minimo, senza tetto)
-    --grades G           gradi Alpha ammessi al backtest di Rule Discovery (default A,B; "all" li ammette tutti)
-    --multi-timeframe L  indicatori anche su timeframe superiori, es. 4H,1D (default: nessuno)
-    --n-jobs N           processi worker di forgedge (default 4; -1 = tutti i core). Più worker, più memoria
-    --overlap-threshold X  sovrapposizione (Jaccard) oltre la quale M4 considera due regole duplicate (default 0.70)
-    --max-correlation-pool N  numero massimo di regole su cui M4 calcola le sovrapposizioni (default 5000; il default
-                         di forgedge è 500). Oltre il limite il run si ferma: i duplicati non sarebbero marcati
-    --keep-duplicates    esporta anche le regole duplicate
-    --promotable-only    applica tutti i filtri di promotion_gate (isolate, consistenza, duplicate), non solo lo
-                         scarto dei duplicati
-    --out-dir DIR        cartella dei risultati (default runs/mining)
-    --run-id ID          nome della cartella del run (default: data e ora UTC)
-    --dry-run            legge i dati, controlla la qualità e stampa il piano, senza lanciare forge
+Report, per simbolo:
+    summary.csv     una riga per candidato valutato da forge
+    rules.csv       per ogni regola tenuta: walk-forward, backtest e replay, prima e dopo --holdout-start
+    run.json        parametri, versioni, qualità dei dati e conteggi
 
-Risultati, in <out-dir>/<run-id>/<simbolo>/:
-    summary.csv     una riga per candidato valutato (verdetto, grado, statistiche di Alpha Discovery)
-    export/         per ogni regola: <alpha_id>.pkl, .yaml e .kpi_recipe.json
-    holdout.csv     per ogni regola: trade, win rate, profit factor ed expectancy in-sample e nell'holdout
-    run.json        parametri, versioni, qualità dei dati, conteggi e aggregati: serve a rifare lo stesso run
-
-Avvertenze sui numeri dell'holdout:
-- Il backtest di forgedge apre una posizione a ogni barra in cui l'evento è attivo, senza controllare se ce n'è già
-  una aperta: numero di trade e metriche per trade non sono quelli che vedrebbe QHF con max_active_trades.
-- Le regole di uno stesso run sono molto correlate (condividono pochi feature): contarle come indipendenti
-  sopravvaluta l'evidenza. `holdout.csv` ha anche `cluster`, il gruppo di sovrapposizione dei segnali nell'holdout.
-- Un holdout è un solo regime di mercato: una regola va giudicata su più simboli e più periodi.
+Avvertenze:
+- bt_* è il backtest di forgedge (compra alle 00:00 UTC), op_* il replay sugli stessi segnali, one_* il replay con
+  una sola operazione aperta alla volta, che è quello che vedrai.
+- I numeri "is_" sono sul periodo su cui la regola è stata scelta: contano il walk-forward e "ho_".
+- Le regole di uno stesso run sono correlate, e un holdout è un solo regime di mercato.
 
 Codice di uscita: 0 se tutti i simboli sono andati bene, 1 se almeno uno è fallito.
 """
 
 import argparse
-import glob
-import hashlib
+import dataclasses
 import json
 import os
-import pickle
 import subprocess
 import sys
 import time
@@ -82,15 +50,19 @@ import warnings
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from scripts import replay
+from signal_desk.data import build_kpi, list_symbols, normalize, read_candles, signal_of
+
 DATE_FORMATS = ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S')
 TIMEFRAME_MS = {'m': 60_000, 'h': 3_600_000, 'd': 86_400_000, 'w': 7 * 86_400_000}
-MIN_TRAIN_BARS = 2000        # sotto questa soglia la discovery non ha abbastanza storia
-MIN_HOLDOUT_BARS = 500       # sotto questa soglia l'holdout non dice nulla
-MAX_GAP_FRACTION = 0.01      # oltre l'1% di barre mancanti si ferma: gli indicatori sarebbero falsati
-JACCARD_CLUSTER = 0.5        # due regole con segnali sovrapposti più di così stanno nello stesso cluster
-OVERLAP_THRESHOLD = 0.70     # soglia di M4 per marcare una regola come duplicata (default di forgedge)
-MAX_CORRELATION_POOL = 5000  # forgedge si ferma a 500: oltre salta le sovrapposizioni con un solo warning
-CANDLE_COLUMNS = ['open_time', 'open', 'high', 'low', 'close', 'volume']
+MIN_TRAIN_BARS = 700         # barre 1d: circa due anni
+MIN_HOLDOUT_BARS = 180       # sei mesi
+MAX_GAP_FRACTION = 0.01      # oltre l'1% di barre mancanti si ferma (--allow-gaps per andare avanti)
+OVERLAP_THRESHOLD = 0.70     # due regole con segnali sovrapposti più di così sono duplicate
+MIN_OOS_TRADES = 20
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -121,7 +93,7 @@ def forge_timeframe(timeframe):
     return timeframe if timeframe[-1] == 'm' else timeframe.upper()
 
 
-def check_candles(frame, timeframe, cut):
+def check_candles(frame, timeframe, cut, min_train=0, min_holdout=0, max_gap=MAX_GAP_FRACTION):
     """
     Controlla la qualità delle candele (ordinate per open_time). Ritorna un dizionario con i conteggi e solleva
     ValueError se i dati non permettono un esperimento onesto: storia o holdout troppo corti, troppe barre mancanti.
@@ -149,28 +121,17 @@ def check_candles(frame, timeframe, cut):
         'n_train': n_train,
         'n_holdout': n_holdout,
     }
-    if info['missing_fraction'] > MAX_GAP_FRACTION:
+    if max_gap is not None and info['missing_fraction'] > max_gap:
         raise ValueError(f"mancano {missing} barre su {expected} ({info['missing_fraction']:.1%}): "
-                         f"ricarica le candele (scripts.load_candles) prima di cercare regole")
-    if n_train < MIN_TRAIN_BARS:
-        raise ValueError(f"solo {n_train} barre prima di {cut}: servono almeno {MIN_TRAIN_BARS}")
-    if n_holdout < MIN_HOLDOUT_BARS:
-        raise ValueError(f"solo {n_holdout} barre dopo {cut}: servono almeno {MIN_HOLDOUT_BARS} per un holdout")
+                         f"completa le candele, o usa --allow-gaps")
+    if n_train < min_train:
+        raise ValueError(f"solo {n_train} barre prima di {cut}: servono almeno {min_train}")
+    if n_holdout < min_holdout:
+        raise ValueError(f"solo {n_holdout} barre dopo {cut}: servono almeno {min_holdout} per un holdout")
     return info
 
 
-def read_yaml_flat(path):
-    """Legge i YAML piatti `chiave: valore` scritti da export_rules (nessuna struttura annidata)."""
-    out = {}
-    with open(path, 'r', encoding='utf-8') as f:
-        for line in f:
-            key, sep, value = line.rstrip('\n').partition(': ')
-            if sep:
-                out[key] = value.strip()
-    return out
-
-
-def jaccard_clusters(signals, order, threshold=JACCARD_CLUSTER):
+def jaccard_clusters(signals, order, threshold=OVERLAP_THRESHOLD):
     """
     Assegna un cluster a ogni regola. `signals` è {id: array booleano}, `order` la lista degli id dal più al meno
     prioritario: una regola entra nel primo cluster il cui rappresentante ha Jaccard > threshold con lei, altrimenti
@@ -190,23 +151,21 @@ def jaccard_clusters(signals, order, threshold=JACCARD_CLUSTER):
     return assignment
 
 
-def check_registry(registry, max_pool):
+def select_rules(rows, signals, min_trades=MIN_OOS_TRADES, overlap=OVERLAP_THRESHOLD):
     """
-    Solleva RuntimeError se M4 ha saltato il calcolo delle sovrapposizioni (troppe regole): senza, nessuna regola
-    risulta duplicata e lo scarto non avverrebbe, senza che nessuno se ne accorga.
+    Applica i criteri: solo long, abbastanza trade fuori campione, expectancy netta positiva, non duplicata.
+    `rows` sono dizionari con alpha_id, direction, oos_n, oos_exp; `signals` {alpha_id: array booleano}.
+    Ritorna gli alpha_id tenuti, dal migliore per expectancy fuori campione.
     """
-    matrices = getattr(registry, 'matrices', None)
-    if matrices is not None and getattr(matrices, 'skipped', False):
-        raise RuntimeError(f"M4 non ha calcolato le sovrapposizioni: più di {max_pool} regole tradeable. Alza "
-                           f"--max-correlation-pool oppure usa --keep-duplicates")
-
-
-def file_sha1(path):
-    h = hashlib.sha1()
-    with open(path, 'rb') as f:
-        for chunk in iter(lambda: f.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
+    good = [r for r in rows if r['direction'] == 'long' and r['oos_n'] >= min_trades and r['oos_exp'] > 0]
+    order = [r['alpha_id'] for r in sorted(good, key=lambda r: (-r['oos_exp'], r['alpha_id']))]
+    clusters = jaccard_clusters(signals, order, overlap)
+    seen, kept = set(), []
+    for rule_id in order:
+        if clusters[rule_id] not in seen:
+            seen.add(clusters[rule_id])
+            kept.append(rule_id)
+    return kept
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -217,205 +176,166 @@ def read_candles_csv(path, symbol, timeframe):
     import pandas as pd
     df = pd.read_csv(path, sep=None, engine='python')
     df = df[(df['symbol'] == symbol) & (df['timeframe'] == timeframe)]
-    return _normalize(df)
-
-
-def read_candles_db(symbol, timeframe):
-    """Candele chiuse dal database di QHF (tabella candle). Gli import caricano .env e la configurazione."""
-    import pandas as pd
-    os.chdir(ROOT)  # i percorsi della configurazione (config/...) sono relativi alla radice
-    if ROOT not in sys.path:
-        sys.path.insert(0, ROOT)
-    from core.market_data.market_data import get_stored_candles
-    from core.utils.time import now_ms
-    rows = get_stored_candles(symbol, timeframe) or []
-    df = pd.DataFrame(rows)
-    if df.empty:
-        return df
-    df = df[df['close_time'] < now_ms()]   # solo candele chiuse
-    return _normalize(df)
-
-
-def _normalize(df):
-    if df.empty:
-        return df
-    df = df.sort_values('open_time').drop_duplicates('open_time')
-    out = df[CANDLE_COLUMNS].copy()
-    for col in CANDLE_COLUMNS[1:]:
-        out[col] = out[col].astype(float)           # il database restituisce Decimal
-    out['open_time'] = out['open_time'].astype('int64')
-    return out.reset_index(drop=True)
-
-
-def list_symbols_db(timeframe):
-    os.chdir(ROOT)
-    if ROOT not in sys.path:
-        sys.path.insert(0, ROOT)
-    from core.market_data.market_data import get_symbols
-    return sorted({s['symbol'] for s in get_symbols(active_only=True) if s['timeframe'] == timeframe})
+    return normalize(df)
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Mining e holdout (richiedono forgedge)
+# Mining (richiede forgedge)
 # ---------------------------------------------------------------------------------------------------------------
 
-def build_kpi(candles, timeframe, multi_timeframe):
-    """KPI Table dall'intera storia: gli indicatori sono causali, la discovery ne vedrà solo la parte < holdout."""
-    from forgedge import build_features, candle_features
-    mt = None
-    if multi_timeframe:
-        from forgedge.kpi_builder import MultiTimeframeConfig
-        mt = MultiTimeframeConfig(base_timeframe=forge_timeframe(timeframe), timeframes=multi_timeframe,
-                                  mode='censored')
-    return candle_features(build_features(candles, timestamp_col='open_time', multi_timeframe=mt))
-
-
-def run_forge(train, symbol, timeframe, args):
-    from forgedge import RegistryConfig, forge, forge_preset
+def run_forge(train, symbol, args):
+    from forgedge import forge, forge_preset
     overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode}
     if args.tpm_mode == 'ranged':
         overrides['tpm_tolerance'] = args.tpm_tolerance
-    disc, alpha, rule = forge_preset(args.preset, timeframe=forge_timeframe(timeframe), asset=symbol, **overrides)
+    disc, alpha, rule = forge_preset(args.preset, timeframe='1D', asset=symbol, **overrides)
+    rule = dataclasses.replace(rule, base_params=dataclasses.replace(rule.base_params, target_hit_col='high'))
+    if args.tpm_mode == 'ranged':
+        # il preset chiederebbe al backtest più trade del centro della banda: si usa il suo bordo basso
+        floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
+        rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
-    return forge(train, ticker=symbol, asset=symbol, timeframe=forge_timeframe(timeframe),
-                 event_discovery_config=disc, alpha_config=alpha, rule_discovery_config=rule,
-                 rule_discovery_grades=grades, n_jobs=args.n_jobs, progress=True,
-                 registry_config=RegistryConfig(overlap_threshold=args.overlap_threshold,
-                                                max_correlation_pool=args.max_correlation_pool))
+    return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
+                 alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
+                 n_jobs=args.n_jobs, progress=True, run_registry=False)
 
 
-def export_selected(result, export_dir, args):
-    """
-    Esporta le regole tradeable. Di default scarta solo i duplicati marcati da M4; con --keep-duplicates li tiene;
-    con --promotable-only applica tutti i filtri di promotion_gate. Ritorna il manifest di export_rules.
-    """
-    from forgedge.deployment import PromotionGateConfig, export_rules
-    registries = [result.registry] if result.registry is not None else None
-    if not args.keep_duplicates:
-        check_registry(result.registry, args.max_correlation_pool)
-    if args.promotable_only:
-        gate = PromotionGateConfig(block_duplicate=not args.keep_duplicates)
-    else:
-        gate = PromotionGateConfig(block_duplicate=not args.keep_duplicates, block_isolated=False,
-                                   block_rotation_only=False, require_consistency=False)
-    return export_rules([result], export_dir, registries=registries, config=gate, promotable_only=True)
-
-
-def evaluate_holdout(kpi, export_dir, cut):
-    """
-    Rigioca ogni regola esportata sull'intera storia e ne misura i risultati prima e dopo `cut`.
-    La parte prima di `cut` è in-sample; quella dopo è l'holdout (le soglie dell'evento sono già fissate).
-    Ritorna un DataFrame con una riga per regola.
-    """
-    import pandas as pd
-    from forgedge.rule_discovery.backtest import run_backtest
-    from forgedge.rule_discovery.models import BacktestParams
-
+def candidates_of(result, kpi_train):
+    """Righe e segnali (sul periodo di discovery) delle regole tradeable, per select_rules."""
+    by_id = {c.event_id: c for c in result.candidates}
     rows, signals = [], {}
-    start = kpi['open_dt'].iloc[0]
-    in_holdout = (kpi['open_dt'] >= cut).to_numpy()
-    for pkl in sorted(glob.glob(os.path.join(export_dir, '*.pkl'))):
-        alpha_id = os.path.basename(pkl)[:-4]
-        meta = read_yaml_flat(pkl[:-4] + '.yaml')
-        row = {'alpha_id': alpha_id, 'expression': meta['expression'], 'entry_mode': meta['entry_mode'],
-               'target_h': int(float(meta['target_h'])), 'sell_pct': float(meta['sell_pct']),
-               'verdict': meta.get('verdict')}
-        try:
-            with open(pkl, 'rb') as f:
-                candidate = pickle.load(f)
-            frame = kpi.copy()
-            frame['signal'] = candidate.apply(frame).fillna(0).astype(int)
-            params = BacktestParams(direction=meta['direction'], buy_type=meta['entry_mode'],
-                                    buy_drop_pct=float(meta['buy_drop_pct']),
-                                    buy_delay_bar=int(float(meta['buy_delay_bar'])), sell_pct=float(meta['sell_pct']),
-                                    target_h=row['target_h'], fee=float(meta['fee']))
-            for label, a, b in (('is', start, cut), ('ho', cut, None)):
-                s = run_backtest(frame, 'signal', params, timerange_from=str(a), timerange_to=None if b is None else str(b),
-                                 timestamp_col='open_dt')
-                row.update({f'{label}_n': s.total_trades, f'{label}_win': s.win_rate_pct,
-                            f'{label}_pf': s.profit_factor, f'{label}_exp': s.expectancy,
-                            f'{label}_net': s.total_net_gain})
-            signals[alpha_id] = frame['signal'].to_numpy(dtype=bool)[in_holdout]
-        except Exception as e:                       # una regola che non si rigioca non ferma le altre
-            row['error'] = f"{type(e).__name__}: {e}"[:200]
-        rows.append(row)
-    result = pd.DataFrame(rows)
-    if signals:
-        # ordine di priorità dei cluster: expectancy in-sample (mai quella dell'holdout)
-        order = list(result[result['alpha_id'].isin(signals)].sort_values('is_exp', ascending=False)['alpha_id'])
-        assignment = jaccard_clusters(signals, order)
-        result['cluster'] = result['alpha_id'].map(assignment)
-    return result
+    for contract, response in result.edges():
+        candidate = by_id.get(contract.event_candidate_id)
+        rule = response.validated_rule
+        if candidate is None or rule is None or response.walk_forward is None:
+            continue
+        oos = response.walk_forward.oos_summary
+        rows.append({'alpha_id': contract.alpha_id, 'direction': rule.params.direction, 'verdict': response.verdict,
+                     'oos_n': int(oos.total_trades), 'oos_exp': float(oos.expectancy), 'rule': rule,
+                     'candidate': candidate})
+        if rule.params.direction == 'long':
+            signals[contract.alpha_id] = signal_of(candidate, kpi_train)
+    return rows, signals
 
 
-def aggregate_holdout(result):
-    """Aggregati per il run.json: sul pool intero e sui cluster (un rappresentante per cluster, il primo per IS)."""
-    ok = result[result['error'].isna()] if 'error' in result else result
-    if ok.empty:
-        return {}
+def export_kept(result, kept, export_dir):
+    """Scrive .pkl, .yaml e ricetta KPI delle sole regole tenute, con export_rules di forgedge."""
+    from forgedge.deployment import PromotionGateConfig, export_rules
+    chosen = set(kept)
+    subset = dataclasses.replace(
+        result, rule_responses=[(c, r) for c, r in result.rule_responses if c.alpha_id in chosen])
+    gate = PromotionGateConfig(block_duplicate=False, block_isolated=False, block_rotation_only=False,
+                               require_consistency=False)
+    return export_rules([subset], export_dir, config=gate, promotable_only=False)
 
-    def block(x):
-        return {'n_rules': int(len(x)), 'ho_expectancy_mean': round(float(x['ho_exp'].mean()), 6),
-                'ho_share_positive': round(float((x['ho_exp'] > 0).mean()), 4),
-                'ho_profit_factor_median': round(float(x['ho_pf'].median()), 4)}
-    out = {'all_rules': block(ok)}
-    if 'cluster' in ok:
-        reps = ok.sort_values('is_exp', ascending=False).drop_duplicates('cluster')
-        out['cluster_representatives'] = block(reps)
+
+def compare_rule(row, kpi, hourly, cut, args):
+    """Backtest di forgedge e replay sugli stessi segnali, prima (is_) e dopo (ho_) il taglio."""
+    from forgedge.rule_discovery.backtest import run_backtest
+
+    params = row['rule'].params
+    signal = signal_of(row['candidate'], kpi)
+    p = {'entry_mode': params.buy_type, 'buy_drop_pct': float(params.buy_drop_pct),
+         'buy_delay_bar': int(params.buy_delay_bar), 'sell_pct': float(params.sell_pct),
+         'target_h': int(params.target_h), 'fee': float(params.fee)}
+    open_time = kpi['open_time'].to_numpy()
+    anchor = kpi[params.buy_price_anchor].to_numpy(dtype=float)
+
+    replayed = []                               # (indice della barra, esito), solo dove le 1h bastano
+    for i in signal.nonzero()[0]:
+        res = replay.replay_signal(hourly, int(open_time[i]), anchor[i], p, hour=args.run_hour)
+        if res is not None:
+            replayed.append((int(i), res))
+
+    frame = kpi.copy()
+    frame['signal'] = signal.astype(int)
+    _, trades = run_backtest(frame, 'signal', params, timestamp_col='open_dt', return_trades=True)
+
+    out = {}
+    dates = kpi['open_dt']
+    usable = {i for i, _ in replayed}
+    for label, mask in (('is', (dates < cut).to_numpy()), ('ho', (dates >= cut).to_numpy())):
+        bt = trades[[rn in usable and bool(mask[rn]) for rn in trades['signal_rn']]] if len(trades) else trades
+        out[f'{label}_bt_n'] = int(len(bt))
+        out[f'{label}_bt_exp'] = round(float(bt['net_pct_gain'].mean()), 6) if len(bt) else None
+        sub = [res for i, res in replayed if mask[i]]
+        for prefix, values in (('op', replay.stats(sub)), ('one', replay.stats(replay.one_at_a_time(sub)))):
+            out.update({f'{label}_{prefix}_{k}': v for k, v in values.items()})
     return out
 
 
-def mine_symbol(symbol, args, candles, run_dir):
+def manifest_rule(row, numbers):
+    params = row['rule'].params
+    return {'alpha_id': row['alpha_id'], 'enabled': False, 'expression': row['rule'].expression,
+            'direction': params.direction, 'entry_mode': params.buy_type,
+            'buy_drop_pct': float(params.buy_drop_pct), 'buy_delay_bar': int(params.buy_delay_bar),
+            'buy_price_anchor': params.buy_price_anchor, 'sell_pct': float(params.sell_pct),
+            'target_h': int(params.target_h), 'target_hit_col': params.target_hit_col, 'fee': float(params.fee),
+            'verdict': row['verdict'], 'walk_forward': {'trades': row['oos_n'], 'expectancy': round(row['oos_exp'], 6)},
+            'replay_holdout': {k[len('ho_one_'):]: v for k, v in numbers.items() if k.startswith('ho_one_')}}
+
+
+def mine_symbol(symbol, args, daily, hours, run_id):
     import pandas as pd
+    import yaml
     import forgedge
 
     cut = parse_utc(args.holdout_start)
-    sym_dir = os.path.join(run_dir, symbol)
-    os.makedirs(sym_dir, exist_ok=True)
-    info = check_candles(candles, args.timeframe, cut)
-    print(f"{symbol}: {info['n_bars']} barre dal {info['first']} al {info['last']}, "
-          f"train {info['n_train']}, holdout {info['n_holdout']}, mancanti {info['missing_bars']}", flush=True)
+    max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
+    info = check_candles(daily, '1d', cut, args.min_train_bars, args.min_holdout_bars, max_gap)
+    info_1h = check_candles(hours, '1h', cut, max_gap=max_gap)
+    print(f"{symbol}: {info['n_bars']} barre 1d dal {info['first']} al {info['last']}, train {info['n_train']}, "
+          f"holdout {info['n_holdout']}; 1h mancanti {info_1h['missing_fraction']:.1%}", flush=True)
+    if info_1h['missing_fraction'] > MAX_GAP_FRACTION:
+        print(f"{symbol}: ATTENZIONE, buchi nelle candele 1h: il replay salta segnali e può non vedere il target")
+
+    rules_dir = os.path.join(args.rules_dir, run_id, symbol)
+    report_dir = os.path.join(args.reports_dir, run_id, symbol)
+    os.makedirs(rules_dir, exist_ok=True)
+    os.makedirs(report_dir, exist_ok=True)
 
     t0 = time.monotonic()
-    kpi = build_kpi(candles, args.timeframe, args.multi_timeframe)
+    kpi = build_kpi(daily)
     train = kpi[kpi['open_dt'] < cut].reset_index(drop=True)
     assert train['open_dt'].max() < cut, "la discovery vedrebbe barre dell'holdout"
 
-    result = run_forge(train, symbol, args.timeframe, args)
-    t_forge = time.monotonic() - t0
-    result.summary().to_csv(os.path.join(sym_dir, 'summary.csv'), index=False)
-    export_dir = os.path.join(sym_dir, 'export')
-    n_tradeable = len(result.edges())
-    manifest = export_selected(result, export_dir, args)
-    manifest.to_csv(os.path.join(sym_dir, 'manifest.csv'), index=False)
-    n_rules = len(manifest)
-    del result                                       # libera la memoria prima del backtest sull'holdout
+    result = run_forge(train, symbol, args)
+    seconds = round(time.monotonic() - t0)
+    result.summary().to_csv(os.path.join(report_dir, 'summary.csv'), index=False)
+    rows, signals = candidates_of(result, train)
+    kept = select_rules(rows, signals, args.min_oos_trades, args.overlap_threshold)
+    export_kept(result, kept, rules_dir)
 
-    holdout = evaluate_holdout(kpi, export_dir, cut) if n_rules else pd.DataFrame()
-    holdout.to_csv(os.path.join(sym_dir, 'holdout.csv'), index=False)
-    aggregates = aggregate_holdout(holdout) if n_rules else {}
+    hourly = replay.Hourly(hours)
+    by_id = {r['alpha_id']: r for r in rows}
+    table, rules = [], []
+    for alpha_id in kept:
+        row = by_id[alpha_id]
+        numbers = compare_rule(row, kpi, hourly, cut, args)
+        params = row['rule'].params
+        table.append({'alpha_id': alpha_id, 'verdict': row['verdict'], 'expression': row['rule'].expression,
+                      'entry_mode': params.buy_type, 'sell_pct': float(params.sell_pct),
+                      'target_h': int(params.target_h), 'wf_n': row['oos_n'], 'wf_exp': row['oos_exp'], **numbers})
+        rules.append(manifest_rule(row, numbers))
+    pd.DataFrame(table).to_csv(os.path.join(report_dir, 'rules.csv'), index=False)
 
-    summary = pd.read_csv(os.path.join(sym_dir, 'summary.csv'))
-    run = {
-        'symbol': symbol, 'timeframe': args.timeframe, 'holdout_start': str(cut), 'data': info,
-        'candles_source': 'csv' if args.csv else 'database',
-        'candles_sha1': file_sha1(args.csv) if args.csv else None,
-        'params': {k: v for k, v in vars(args).items() if k not in ('symbol', 'run_id', 'out_dir', 'dry_run')},
-        'versions': {'forgedge': getattr(forgedge, '__version__', None), 'python': sys.version.split()[0],
-                     'pandas': pd.__version__},
-        'seconds_forge': round(t_forge), 'candidates': int(len(summary)),
-        'verdicts': {str(k): int(v) for k, v in summary['rule_verdict'].value_counts(dropna=False).items()}
-        if 'rule_verdict' in summary else {},
-        'tradeable_rules': int(n_tradeable), 'discarded_rules': int(n_tradeable - n_rules),
-        'exported_rules': int(n_rules), 'holdout': aggregates,
-        'notes': ["il backtest apre una posizione a ogni barra attiva (nessun controllo di posizione aperta)",
-                  "le regole sono correlate: guardare i cluster, non il pool",
-                  "un solo holdout è un solo regime di mercato"],
-    }
-    with open(os.path.join(sym_dir, 'run.json'), 'w', encoding='utf-8') as f:
-        json.dump(run, f, indent=2, ensure_ascii=False, default=str)
-    print(f"{symbol}: {n_rules} regole esportate su {n_tradeable} tradeable, in {export_dir}; aggregati holdout: {json.dumps(aggregates)}",
-          flush=True)
+    meta = {'symbol': symbol, 'timeframe': '1d', 'holdout_start': str(cut), 'data_first': info['first'],
+            'data_last': info['last'], 'run_hour': args.run_hour, 'timezone': replay.TIMEZONE,
+            'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'),
+            'forgedge': forgedge.__version__}
+    with open(os.path.join(rules_dir, 'manifest.yaml'), 'w', encoding='utf-8') as f:
+        yaml.safe_dump({**meta, 'rules': rules}, f, sort_keys=False, allow_unicode=True, width=200)
+
+    def positive(column):
+        return int(sum(1 for r in table if (r.get(column) or 0) > 0))
+
+    counts = {'candidates': len(result.candidates), 'tradeable': len(rows), 'kept': len(kept),
+              'holdout_positive_backtest': positive('ho_bt_exp'), 'holdout_positive_replay': positive('ho_one_exp')}
+    with open(os.path.join(report_dir, 'run.json'), 'w', encoding='utf-8') as f:
+        json.dump({**meta, 'data_1d': info, 'data_1h': info_1h, 'seconds_forge': seconds, 'counts': counts,
+                   'params': {k: v for k, v in vars(args).items() if k not in ('symbol', 'run_id', 'csv')},
+                   'python': sys.version.split()[0]}, f, indent=2, ensure_ascii=False, default=str)
+    print(f"{symbol}: {json.dumps(counts)}\n  regole in {rules_dir}\n  report in {report_dir}", flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -423,26 +343,27 @@ def mine_symbol(symbol, args, candles, run_dir):
 # ---------------------------------------------------------------------------------------------------------------
 
 def build_parser():
-    p = argparse.ArgumentParser(description="Mining di regole con forgedge sulle candele di QHF, con holdout.")
-    p.add_argument('--symbol', action='append', default=[])
-    p.add_argument('--timeframe', default='1h')
-    p.add_argument('--holdout-start', required=True)
-    p.add_argument('--csv')
+    p = argparse.ArgumentParser(description="Mining di regole 1d con forgedge e replay 'come si opera'.")
+    p.add_argument('--symbol', action='append', default=[], help="si può ripetere; senza: tutti")
+    p.add_argument('--holdout-start', default='2026-01-01', help="la discovery vede solo le barre precedenti")
+    p.add_argument('--csv', help="legge le candele da un CSV invece che dal database")
     p.add_argument('--preset', default='balanced', choices=['sniper', 'balanced', 'sweep', 'burst'])
-    p.add_argument('--min-tpm', type=float, default=7.0)
-    p.add_argument('--tpm-tolerance', type=float, default=3.0)
-    p.add_argument('--tpm-mode', default='ranged', choices=['ranged', 'floor'])
-    p.add_argument('--grades', default='A,B')
-    p.add_argument('--multi-timeframe', type=lambda s: [t.strip().upper() for t in s.split(',') if t.strip()],
-                   default=None)
-    p.add_argument('--n-jobs', type=int, default=4)
+    p.add_argument('--min-tpm', type=float, default=1.0,
+                   help="attivazioni al mese: minimo con floor, centro della banda con ranged")
+    p.add_argument('--tpm-mode', default='floor', choices=['floor', 'ranged'])
+    p.add_argument('--tpm-tolerance', type=float, default=2.0, help="semi-ampiezza della banda con ranged")
+    p.add_argument('--grades', default='A,B', help="gradi Alpha ammessi al backtest; all per tutti")
+    p.add_argument('--min-oos-trades', type=int, default=MIN_OOS_TRADES)
     p.add_argument('--overlap-threshold', type=float, default=OVERLAP_THRESHOLD)
-    p.add_argument('--max-correlation-pool', type=int, default=MAX_CORRELATION_POOL)
-    p.add_argument('--keep-duplicates', action='store_true')
-    p.add_argument('--promotable-only', action='store_true')
-    p.add_argument('--out-dir', default=os.path.join('runs', 'mining'))
+    p.add_argument('--run-hour', type=int, default=replay.RUN_HOUR, help="ora di Roma in cui operi")
+    p.add_argument('--min-train-bars', type=int, default=MIN_TRAIN_BARS)
+    p.add_argument('--min-holdout-bars', type=int, default=MIN_HOLDOUT_BARS)
+    p.add_argument('--allow-gaps', action='store_true', help="va avanti anche se mancano più dell'1%% di candele")
+    p.add_argument('--n-jobs', type=int, default=4)
+    p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
+    p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))
     p.add_argument('--run-id')
-    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--dry-run', action='store_true', help="legge e controlla i dati, senza lanciare forge")
     return p
 
 
@@ -464,34 +385,26 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         cut = parse_utc(args.holdout_start)
-        timeframe_ms(args.timeframe)
+        symbols = args.symbol
+        if not symbols:
+            if args.csv:
+                import pandas as pd
+                df = pd.read_csv(args.csv, sep=None, engine='python', usecols=['symbol', 'timeframe'])
+                symbols = sorted(df[df['timeframe'] == '1d']['symbol'].unique())
+            else:
+                symbols = list_symbols()
     except ValueError as e:
         print(f"Errore: {e}", file=sys.stderr)
         return 1
-
-    # I percorsi si risolvono prima di qualunque os.chdir fatto dall'accesso al database.
-    args.out_dir = os.path.abspath(args.out_dir)
-    if args.csv:
-        args.csv = os.path.abspath(args.csv)
-    run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
-    run_dir = os.path.join(args.out_dir, run_id)
-
-    symbols = args.symbol
-    if not symbols:
-        if args.csv:
-            import pandas as pd
-            df = pd.read_csv(args.csv, sep=None, engine='python', usecols=['symbol', 'timeframe'])
-            symbols = sorted(df[df['timeframe'] == args.timeframe]['symbol'].unique())
-        else:
-            symbols = list_symbols_db(args.timeframe)
     if not symbols:
         print("Errore: nessun simbolo da analizzare", file=sys.stderr)
         return 1
+    run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
 
     # Più simboli: un processo per simbolo, così la memoria si libera a ogni giro.
     if len(symbols) > 1 and not args.dry_run:
         failed = []
-        base = strip_symbols(argv) + ['--out-dir', args.out_dir, '--run-id', run_id]
+        base = strip_symbols(argv) + ['--run-id', run_id]
         for symbol in symbols:
             code = subprocess.run([sys.executable, os.path.abspath(__file__)] + base + ['--symbol', symbol]).returncode
             if code:
@@ -503,16 +416,16 @@ def main(argv=None):
     code = 0
     for symbol in symbols:
         try:
-            candles = read_candles_csv(args.csv, symbol, args.timeframe) if args.csv \
-                else read_candles_db(symbol, args.timeframe)
+            read = (lambda tf: read_candles_csv(args.csv, symbol, tf)) if args.csv \
+                else (lambda tf: read_candles(symbol, tf))
+            daily, hours = read('1d'), read('1h')
             if args.dry_run:
-                info = check_candles(candles, args.timeframe, cut)
-                print(f"{symbol}: {json.dumps(info)}\n  preset {args.preset}, {args.tpm_mode} "
-                      f"{args.min_tpm}±{args.tpm_tolerance if args.tpm_mode == 'ranged' else 0}, gradi {args.grades}, "
-                      f"multi-timeframe {args.multi_timeframe}, n_jobs {args.n_jobs}, risultati in {run_dir}")
+                max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
+                info = check_candles(daily, '1d', cut, args.min_train_bars, args.min_holdout_bars, max_gap)
+                print(f"{symbol}: 1d {json.dumps(info)}\n  1h {json.dumps(check_candles(hours, '1h', cut, max_gap=max_gap))}")
                 continue
             warnings.filterwarnings('ignore')
-            mine_symbol(symbol, args, candles, run_dir)
+            mine_symbol(symbol, args, daily, hours, run_id)
         except Exception as e:
             print(f"{symbol}: errore: {type(e).__name__}: {e}", file=sys.stderr)
             code = 1

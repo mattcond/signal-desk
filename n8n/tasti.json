@@ -1,0 +1,254 @@
+{
+  "name": "signal-desk: tasti",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "tocco-di-un-tasto",
+      "name": "Tocco di un tasto",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram"
+        }
+      },
+      "webhookId": "signal-desk-tasti"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "signal_desk_url",
+              "name": "signal_desk_url",
+              "value": "http://localhost:8000",
+              "type": "string"
+            },
+            {
+              "id": "chat_id",
+              "name": "chat_id",
+              "value": "CHAT_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "configurazione",
+      "name": "Configurazione",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c={{ $json.chat_id }}",
+              "leftValue": "={{ String($json.callback_query.message.chat.id) }}",
+              "rightValue": "={{ $json.chat_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "solo-la-mia-chat",
+      "name": "Solo la mia chat",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $(\"Configurazione\").first().json.signal_desk_url }}/action",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ data: $(\"Tocco di un tasto\").first().json.callback_query.data }) }}"
+      },
+      "id": "registra",
+      "name": "Registra",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "editMessageText",
+        "chatId": "={{ $(\"Configurazione\").first().json.chat_id }}",
+        "messageId": "={{ $(\"Tocco di un tasto\").first().json.callback_query.message.message_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "aggiorna-il-messaggio",
+      "name": "Aggiorna il messaggio",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        -100
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $(\"Tocco di un tasto\").first().json.callback_query.id }}",
+        "additionalFields": {}
+      },
+      "id": "conferma-il-tocco",
+      "name": "Conferma il tocco",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        -100
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $(\"Tocco di un tasto\").first().json.callback_query.id }}",
+        "additionalFields": {
+          "show_alert": true,
+          "text": "Non registrato: riprova fra poco"
+        }
+      },
+      "id": "segnala-errore",
+      "name": "Segnala errore",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        120
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Tocco di un tasto": {
+      "main": [
+        [
+          {
+            "node": "Configurazione",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configurazione": {
+      "main": [
+        [
+          {
+            "node": "Solo la mia chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo la mia chat": {
+      "main": [
+        [
+          {
+            "node": "Registra",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registra": {
+      "main": [
+        [
+          {
+            "node": "Aggiorna il messaggio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Segnala errore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggiorna il messaggio": {
+      "main": [
+        [
+          {
+            "node": "Conferma il tocco",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Rome"
+  },
+  "active": false
+}

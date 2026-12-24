@@ -1,1 +1,61 @@
 # signal-desk
+
+Ogni mattina un messaggio Telegram dice cosa comprare, a che prezzo mettere il limite di vendita e cosa fare sulle
+operazioni aperte, secondo regole giornaliere estratte con forgedge. Gli ordini li esegui tu; al programma rispondi
+con dei tasti. Processo e architettura: [`docs/architettura.md`](docs/architettura.md).
+
+## Installazione
+
+**1. Database.** Uno schema per signal-desk e un utente che legge solo le due tabelle sorgente:
+candele 1d e 1h (`symbol, timeframe, open_time, close_time, open, high, low, close, volume`) e simboli (`symbol`).
+
+```sql
+CREATE DATABASE signal_desk;
+CREATE USER 'signal_desk'@'%' IDENTIFIED BY '...';
+GRANT ALL ON signal_desk.* TO 'signal_desk'@'%';
+GRANT SELECT ON <schema>.candle  TO 'signal_desk'@'%';
+GRANT SELECT ON <schema>.symbols TO 'signal_desk'@'%';
+```
+
+**2. Servizio.**
+
+```bash
+cp .env.example .env      # e compilarlo
+docker compose up -d --build
+docker compose exec signal_desk python -m scripts.mine_rules --dry-run    # controlla database e candele
+```
+
+**3. n8n.** Importare i due flussi in `n8n/` e, in ciascuno:
+- nel nodo *Configurazione* scrivere `chat_id` e l'indirizzo del servizio (nome del container e porta 8000);
+- nei nodi Telegram scegliere le credenziali del bot;
+- attivare il flusso.
+
+Telegram consente un solo webhook per bot: se un altro flusso attivo usa già un *Telegram Trigger* con lo stesso bot,
+serve un bot dedicato.
+
+## Uso
+
+**Ogni tre mesi: le regole.**
+
+```bash
+docker compose exec signal_desk python -m scripts.mine_rules
+```
+
+- `reports/<run>/<simbolo>/rules.csv`: per ogni regola il walk-forward di forge, il backtest (`bt_`), il replay "come si
+  opera" sugli stessi segnali (`op_`) e con una operazione alla volta (`one_`), prima (`is_`) e dopo (`ho_`) l'inizio
+  dell'holdout.
+- `rules/<run>/<simbolo>/manifest.yaml`: il catalogo. Per usare una regola mettere `enabled: true`; per smettere, `false`.
+  Vale dal giro successivo, senza riavvii. Le operazioni già aperte non cambiano.
+
+I pickle in `rules/` eseguono codice quando vengono letti: usare solo cataloghi estratti da te.
+
+**Ogni giorno: nulla da lanciare.** Il messaggio arriva alle 8:05, anche quando non ci sono segnali. Se non arriva,
+qualcosa è fermo. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i
+segnali.
+
+## Sviluppo
+
+```bash
+pip install -r requirements.txt pytest
+python -m pytest tests
+```

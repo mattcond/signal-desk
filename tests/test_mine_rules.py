@@ -1,6 +1,6 @@
 """
-scripts/mine_rules.py: le funzioni pure (date, controllo delle candele, YAML, cluster, argomenti) e la lettura da CSV.
-Il mining vero richiede forgedge e molti minuti: non si prova qui (vedi la descrizione della PR).
+scripts/mine_rules.py: le funzioni pure (date, controllo delle candele, criteri, argomenti) e la lettura da CSV.
+Il mining vero richiede forgedge e qualche minuto: non si prova qui.
 
 Esecuzione, dalla root della repo:
     python -m unittest tests.test_mine_rules -v
@@ -10,10 +10,12 @@ import importlib.util
 import os
 import tempfile
 import unittest
-from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pandas as pd
+
+from signal_desk import data
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -57,7 +59,7 @@ class CheckCandles(unittest.TestCase):
         return pd.Timestamp(T0 + n_train * HOUR, unit='ms')
 
     def test_ok(self):
-        info = mr.check_candles(candles(3000), '1h', self.cut_at(2300))
+        info = mr.check_candles(candles(3000), '1h', self.cut_at(2300), 2000, 500)
         self.assertEqual((info['n_train'], info['n_holdout'], info['missing_bars']), (2300, 700, 0))
 
     def test_gaps_over_threshold_stop(self):
@@ -70,9 +72,13 @@ class CheckCandles(unittest.TestCase):
 
     def test_short_train_or_holdout(self):
         with self.assertRaisesRegex(ValueError, 'prima di'):
-            mr.check_candles(candles(3000), '1h', self.cut_at(1000))
+            mr.check_candles(candles(3000), '1h', self.cut_at(1000), 2000, 500)
         with self.assertRaisesRegex(ValueError, 'dopo'):
-            mr.check_candles(candles(3000), '1h', self.cut_at(2800))
+            mr.check_candles(candles(3000), '1h', self.cut_at(2800), 2000, 500)
+
+    def test_gaps_can_be_allowed(self):
+        info = mr.check_candles(candles(3000, drop=range(100, 160)), '1h', self.cut_at(2300), max_gap=None)
+        self.assertEqual(info['missing_bars'], 60)
 
     def test_duplicates_and_empty(self):
         dup = pd.concat([candles(3000), candles(3000).iloc[[5]]]).sort_values('open_time').reset_index(drop=True)
@@ -83,15 +89,6 @@ class CheckCandles(unittest.TestCase):
 
 
 class Helpers(unittest.TestCase):
-    def test_read_yaml_flat(self):
-        with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
-            f.write("expression: a > 1 AND b < 2\ndirection: long\ntarget_h: 24\n")
-        try:
-            self.assertEqual(mr.read_yaml_flat(f.name),
-                             {'expression': 'a > 1 AND b < 2', 'direction': 'long', 'target_h': '24'})
-        finally:
-            os.unlink(f.name)
-
     def test_jaccard_clusters(self):
         a = np.array([1, 1, 1, 1, 0, 0, 0, 0], bool)
         b = np.array([1, 1, 1, 0, 0, 0, 0, 0], bool)      # Jaccard con a = 0.75 -> stesso cluster
@@ -108,22 +105,32 @@ class Helpers(unittest.TestCase):
         self.assertEqual(mr.strip_symbols(argv), ['--holdout-start', '2026-01-01', '--n-jobs', '2'])
 
 
-class Duplicates(unittest.TestCase):
-    def registry(self, skipped):
-        return SimpleNamespace(matrices=SimpleNamespace(skipped=skipped))
+class Selection(unittest.TestCase):
+    def row(self, alpha_id, direction='long', n=30, exp=0.01):
+        return {'alpha_id': alpha_id, 'direction': direction, 'oos_n': n, 'oos_exp': exp}
 
-    def test_skipped_correlations_stop_the_run(self):
-        with self.assertRaisesRegex(RuntimeError, 'max-correlation-pool'):
-            mr.check_registry(self.registry(True), 500)
+    def test_criteria_and_duplicates(self):
+        a = np.array([1, 1, 1, 1, 0, 0, 0, 0], bool)
+        c = np.array([0, 0, 0, 0, 1, 1, 0, 0], bool)
+        rows = [self.row('dup', exp=0.01), self.row('best', exp=0.02), self.row('other', exp=0.005),
+                self.row('short', direction='short', exp=0.9), self.row('few', n=19, exp=0.9),
+                self.row('loser', exp=-0.01)]
+        signals = {'dup': a, 'best': a, 'other': c, 'few': c, 'loser': c}
+        self.assertEqual(mr.select_rules(rows, signals), ['best', 'other'])
 
-    def test_computed_or_empty_registry_is_fine(self):
-        mr.check_registry(self.registry(False), 500)
-        mr.check_registry(None, 500)
 
-    def test_defaults_discard_duplicates(self):
-        args = mr.build_parser().parse_args(['--holdout-start', '2026-01-01'])
-        self.assertFalse(args.keep_duplicates)
-        self.assertEqual((args.overlap_threshold, args.max_correlation_pool), (0.70, 5000))
+class Sources(unittest.TestCase):
+    def test_table_name_is_validated(self):
+        with mock.patch.dict(os.environ, {'CANDLE_TABLE': 'qhf_db.candle'}):
+            self.assertEqual(data.table_name('CANDLE_TABLE', 'candle'), 'qhf_db.candle')
+        with mock.patch.dict(os.environ, {'CANDLE_TABLE': 'candle; DROP TABLE x'}):
+            with self.assertRaises(ValueError):
+                data.table_name('CANDLE_TABLE', 'candle')
+
+    def test_missing_database_settings(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, 'DB_HOST'):
+                data.query('SELECT 1')
 
 
 class CsvReading(unittest.TestCase):
@@ -141,7 +148,7 @@ class CsvReading(unittest.TestCase):
         finally:
             os.unlink(f.name)
         self.assertEqual(list(df['open_time']), [T0, T0 + HOUR, T0 + 2 * HOUR])
-        self.assertEqual(list(df.columns), mr.CANDLE_COLUMNS)
+        self.assertEqual(list(df.columns), data.CANDLE_COLUMNS)
 
 
 if __name__ == '__main__':
