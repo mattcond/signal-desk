@@ -193,6 +193,16 @@ class MarketTrade(Base):
         self.tap('1:scadenza', day)
         self.assertEqual((self.store.rows[1]['state'], self.store.rows[1]['exit_price']), ('CHIUSA_SCADENZA', 97.0))
 
+    def test_chiusura_registrata_anche_senza_candele(self):
+        self.evaluate()
+        self.tap('1:comprato')
+        self.market.stale = {'AAA'}
+        with self.assertLogs('signal_desk', 'WARNING'):
+            reply = self.tap('1:chiusa')
+        self.assertIn('chiusa da te, prezzo non disponibile', reply['text'])
+        self.assertEqual((self.store.rows[1]['state'], self.store.rows[1]['exit_price']), ('CHIUSA_MANO', None))
+        self.assertIn('1 chiuse\n#1 AAA: prezzo non disponibile', self.evaluate(RUN + 5 * DAY)[-1]['text'])
+
     def test_tasto_vecchio_o_doppio_non_cambia_nulla(self):
         self.evaluate()
         self.tap('1:scarto')

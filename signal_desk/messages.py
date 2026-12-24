@@ -83,16 +83,18 @@ def header(now, proposals, open_count, notes):
 
 
 def net(p):
-    return p['exit_price'] / p['entry_price'] - 1.0 - 2.0 * p['fee']
+    """Rendimento teorico al netto delle fee; None se alla chiusura mancava il prezzo."""
+    return None if p['exit_price'] is None else p['exit_price'] / p['entry_price'] - 1.0 - 2.0 * p['fee']
 
 
 def weekly(closed):
     if not closed:
         return message("🗓 <b>Settimana</b>: nessuna operazione chiusa")
-    nets = [net(p) for p in closed]
-    lines = [f"{title(p)}: {n:+.2%}" for p, n in zip(closed, nets)]
-    return message(f"🗓 <b>Settimana</b>: {len(nets)} chiuse, {sum(n > 0 for n in nets)} in utile, "
-                   f"media {sum(nets) / len(nets):+.2%}\n" + '\n'.join(lines) + "\n<i>Prezzi teorici, fee incluse</i>")
+    nets = [n for n in map(net, closed) if n is not None]
+    summary = f", {sum(n > 0 for n in nets)} in utile, media {sum(nets) / len(nets):+.2%}" if nets else ''
+    lines = [f"{title(p)}: {'prezzo non disponibile' if net(p) is None else format(net(p), '+.2%')}" for p in closed]
+    return message(f"🗓 <b>Settimana</b>: {len(closed)} chiuse{summary}\n" + '\n'.join(lines)
+                   + "\n<i>Prezzi teorici, fee incluse</i>")
 
 
 OUTCOME = {
@@ -108,6 +110,6 @@ OUTCOME = {
 
 def outcome(p):
     """Il testo che sostituisce il messaggio dopo il tocco."""
-    result = f"{net(p):+.2%} (teorico, fee incluse)" if p['exit_price'] else ''
+    result = 'prezzo non disponibile' if net(p) is None else f"{net(p):+.2%} (teorico, fee incluse)"
     return message(OUTCOME[p['state']].format(t=title(p), target=price(p['target_price']),
                                               expires=when(p['expires_at']), net=result))

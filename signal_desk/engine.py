@@ -65,10 +65,10 @@ def daily_candles(source, symbol, since, now):
     return daily
 
 
-def last_price(source, symbol, now, max_age=2 * HOUR_MS):
-    """Chiusura dell'ultima candela 1h chiusa. `max_age` è il ritardo massimo ammesso (None: nessun limite)."""
-    hours = source.candles(symbol, '1h', now - 7 * DAY_MS)
-    if hours.empty or (max_age is not None and now - (int(hours['open_time'].iloc[-1]) + HOUR_MS) > max_age):
+def last_price(source, symbol, now):
+    """Chiusura dell'ultima candela 1h chiusa. Solleva ValueError se è più vecchia di due ore."""
+    hours = source.candles(symbol, '1h', now - DAY_MS)
+    if hours.empty or now - (int(hours['open_time'].iloc[-1]) + HOUR_MS) > 2 * HOUR_MS:
         raise ValueError("candele 1h non aggiornate")
     return float(hours['close'].iloc[-1])
 
@@ -181,6 +181,10 @@ def act(store, source, position_id, action, now):
     elif action == 'target':
         changes.update(exit_price=p['target_price'], exit_time=now)
     elif action in ('scadenza', 'chiusa'):
-        changes.update(exit_price=last_price(source, p['symbol'], now, max_age=None), exit_time=now)
+        changes['exit_time'] = now
+        try:
+            changes['exit_price'] = last_price(source, p['symbol'], now)
+        except ValueError as e:                      # la chiusura è un fatto: si registra anche senza prezzo
+            log.warning('operazione %s chiusa senza prezzo: %s', position_id, e)
     store.update(position_id, before, **changes)
     return messages.outcome(store.get(position_id))
