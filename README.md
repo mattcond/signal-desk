@@ -49,6 +49,8 @@ docker compose exec signal_desk python -m scripts.mine_rules
 
 I pickle in `rules/` eseguono codice quando vengono letti: usare solo cataloghi estratti da te.
 
+Il replay `one_` vale per una operazione alla volta per simbolo, cioè `MAX_PER_SYMBOL=1` in `.env`.
+
 **Ogni giorno: nulla da lanciare.** Il messaggio arriva alle 8:05, anche quando non ci sono segnali. Se non arriva,
 qualcosa è fermo. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i
 segnali.

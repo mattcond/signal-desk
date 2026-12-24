@@ -1,7 +1,9 @@
 """Il servizio: giro quotidiano e tasti, con tabella e candele in memoria (prezzi piatti a 100)."""
 
+import os
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -134,13 +136,20 @@ class DailyRun(Base):
         self.assertIn('AAA: candele 1d non aggiornate', out[0]['text'])
         self.assertIn('BBB', out[1]['text'])
 
-    def test_al_massimo_tre_le_migliori(self):
+    def test_nessun_tetto_fra_simboli_diversi(self):
         names = ('AAA', 'BBB', 'CCC', 'DDD')
-        self.market = Market(names)
-        self.rules = {n: [rule(expectancy=e)] for n, e in zip(names, (0.01, 0.04, 0.03, 0.02))}
-        out = self.evaluate()
-        self.assertEqual([r['symbol'] for r in self.store.rows.values()], ['BBB', 'CCC', 'DDD'])
-        self.assertIn('Segnale anche su AAA', out[0]['text'])
+        self.market, self.rules = Market(names), {n: [rule()] for n in names}
+        self.evaluate()
+        self.assertEqual([r['symbol'] for r in self.store.rows.values()], list(names))
+
+    def test_al_massimo_n_per_simbolo(self):
+        self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY, BAR + 2 * DAY), target_h=9)]}
+        for n, expected in (('1', 1), ('2', 2)):
+            self.store = MemoryStore()
+            with mock.patch.dict(os.environ, {'MAX_PER_SYMBOL': n}):
+                for day in range(3):
+                    self.evaluate(RUN + day * DAY)
+            self.assertEqual(len(self.store.rows), expected)
 
     def test_fra_piu_regole_vince_la_migliore(self):
         self.rules = {'AAA': [rule('R1', expectancy=0.01), rule('R2', expectancy=0.03),
