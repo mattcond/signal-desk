@@ -142,14 +142,14 @@ class DailyRun(Base):
         self.evaluate()
         self.assertEqual([r['symbol'] for r in self.store.rows.values()], list(names))
 
-    def test_al_massimo_n_per_simbolo(self):
+    def test_oltre_il_limite_il_segnale_arriva_con_l_avviso(self):
         self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY, BAR + 2 * DAY), target_h=9)]}
-        for n, expected in (('1', 1), ('2', 2)):
+        for n, expected in (('1', [False, True, True]), ('2', [False, False, True])):
             self.store = MemoryStore()
             with mock.patch.dict(os.environ, {'MAX_PER_SYMBOL': n}):
-                for day in range(3):
-                    self.evaluate(RUN + day * DAY)
-            self.assertEqual(len(self.store.rows), expected)
+                last = [self.evaluate(RUN + day * DAY)[-1] for day in range(3)]
+            self.assertEqual(['Limite di ordini superato' in m['text'] for m in last], expected)
+            self.assertEqual([len(m['buttons']) for m in last], [2, 2, 2])
 
     def test_fra_piu_regole_vince_la_migliore(self):
         self.rules = {'AAA': [rule('R1', expectancy=0.01), rule('R2', expectancy=0.03),
@@ -198,13 +198,6 @@ class MarketTrade(Base):
         self.tap('1:scarto')
         self.assertIn('scartata', self.tap('1:comprato')['text'])
         self.assertEqual(self.store.rows[1]['state'], 'SCARTATA')
-
-    def test_simbolo_occupato_niente_nuovi_segnali(self):
-        self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY))]}
-        self.evaluate()
-        self.tap('1:comprato')
-        self.evaluate(RUN + DAY)
-        self.assertEqual(len(self.store.rows), 1)
 
 
 class LimitTrade(Base):

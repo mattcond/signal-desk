@@ -49,7 +49,7 @@ soli. Dopo il tocco il messaggio si aggiorna e i tasti spariscono.
 | Mercato | spot, solo long, coppie in USDC, ordini su Bybit EU |
 | Candele | Bybit globale (come in QHF): lo storico EU è troppo corto, i prezzi quasi coincidono |
 | Importo | lo decide l'utente quando apre; non è in configurazione né nel messaggio |
-| Concorrenza | al massimo N operazioni in corso per simbolo (`MAX_PER_SYMBOL`, 1 se non indicato), nessun tetto complessivo |
+| Concorrenza | limite di N operazioni in corso per simbolo (`MAX_PER_SYMBOL`, 1 se non indicato). Oltre il limite il segnale arriva lo stesso, con l'avviso "limite di ordini superato": decide l'utente. N si sceglie con `limits.csv` |
 | Più regole sullo stesso simbolo | un solo segnale al giorno, dalla regola con l'expectancy fuori campione migliore |
 | Stop loss | nessuno in questa fase |
 | Prezzo di riferimento | chiusura dell'ultima candela 1h al momento del messaggio |

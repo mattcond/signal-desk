@@ -23,10 +23,12 @@ def title(p):
     return f"#{p['id']} {p['symbol']}"
 
 
-def proposal(p, reminder=False):
+def proposal(p, reminder=False, over_limit=None):
     head = f"🟢 <b>{title(p)}: COMPRA</b>"
     if reminder:
         head = f"❔ <b>{title(p)}</b>: non mi hai detto se l'hai comprata"
+    if over_limit:
+        head += f"\n⚠️ Limite di ordini superato: hai già {over_limit} in corso su {p['symbol']}"
     if p['entry_mode'] == 'market':
         entry, done = f"A mercato, circa {price(p['entry_price'])}", '✅ Comprata'
     else:

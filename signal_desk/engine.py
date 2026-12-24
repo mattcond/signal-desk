@@ -119,13 +119,13 @@ def evaluate(store, source, catalog, now):
 
     limit, in_progress, proposals = max_per_symbol(), Counter(p['symbol'] for p in current), []
     for symbol in source.symbols():
-        if symbol not in rules or in_progress[symbol] >= limit \
-                or store.has_signal(symbol, day_start(now) - DAY_MS):
+        if symbol not in rules or store.has_signal(symbol, day_start(now) - DAY_MS):
             continue
         try:
             row = best_signal(symbol, rules[symbol], source, now)
             if row:
-                proposals.append(messages.proposal({**row, 'id': store.insert(row)}))
+                over = limit if in_progress[symbol] >= limit else None
+                proposals.append(messages.proposal({**row, 'id': store.insert(row)}, over_limit=over))
         except ValueError as e:
             notes.append(f"{symbol}: {e}. Saltato")
         except Exception as e:                       # un simbolo in errore non ferma gli altri
