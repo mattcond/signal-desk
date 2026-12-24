@@ -11,6 +11,16 @@ services:
     networks:
       - shared
 
+  # ascolta i tasti di Telegram
+  bot:
+    build: .
+    container_name: signal_desk_bot
+    command: ["python", "-m", "signal_desk.bot"]
+    restart: unless-stopped
+    env_file: .env
+    networks:
+      - shared
+
 networks:
   shared:
     external: true

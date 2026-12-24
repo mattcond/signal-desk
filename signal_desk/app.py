@@ -2,7 +2,7 @@
 
 import logging
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify
 
 from signal_desk import catalog, engine
 from signal_desk.clock import now_ms
@@ -22,16 +22,5 @@ def create_app(make_store=Store, source=engine.Source, load_catalog=catalog.load
     @app.post('/evaluate')
     def evaluate():
         return jsonify(messages=engine.evaluate(make_store(), source, load_catalog(), clock()))
-
-    @app.post('/action')
-    def action():
-        body = request.get_json(silent=True) or {}
-        position_id, _, name = str(body.get('data', '')).partition(':')
-        if not position_id.isdigit():
-            return jsonify(error='data non valido'), 400
-        try:
-            return jsonify(engine.act(make_store(), source, int(position_id), name, clock()))
-        except ValueError as e:
-            return jsonify(error=str(e)), 400
 
     return app
