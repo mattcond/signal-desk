@@ -37,8 +37,8 @@ soli. Dopo il tocco il messaggio si aggiorna e i tasti spariscono.
 | Scadenza | "#12 scaduta: annulla il limite e vendi a mercato" | Venduta |
 | Aperta, niente da fare | "#12: limite di vendita 104.000, scade il 21/01" | Ho chiuso #12 |
 
-- Se l'utente non tocca nulla, il giorno dopo gli stessi tasti vengono riproposti e non arrivano nuovi segnali su quel
-  simbolo.
+- Se l'utente non tocca nulla, il giorno dopo gli stessi tasti vengono riproposti. Una proposta senza risposta conta fra
+  le operazioni in corso di quel simbolo.
 - Regole con ingresso a limite: in più "il limite di acquisto risulta eseguito, confermi?" oppure "scaduto, annullalo".
 - Il lunedì: riepilogo delle operazioni chiuse.
 
@@ -49,8 +49,8 @@ soli. Dopo il tocco il messaggio si aggiorna e i tasti spariscono.
 | Mercato | spot, solo long, coppie in USDC, ordini su Bybit EU |
 | Candele | Bybit globale (come in QHF): lo storico EU è troppo corto, i prezzi quasi coincidono |
 | Importo | lo decide l'utente quando apre; non è in configurazione né nel messaggio |
-| Concorrenza | una operazione per simbolo, tre in tutto; vince l'expectancy fuori campione migliore |
-| Più regole sullo stesso simbolo | un solo segnale, dalla regola migliore |
+| Concorrenza | limite di N operazioni in corso per simbolo (`MAX_PER_SYMBOL`, 1 se non indicato). Oltre il limite il segnale arriva lo stesso, con l'avviso "limite di ordini superato": decide l'utente. N si sceglie con `limits.csv` |
+| Più regole sullo stesso simbolo | un solo segnale al giorno, dalla regola con l'expectancy fuori campione migliore |
 | Stop loss | nessuno in questa fase |
 | Prezzo di riferimento | chiusura dell'ultima candela 1h al momento del messaggio |
 | Limite di vendita | riferimento × (1 + `sell_pct`), inserito subito dopo l'acquisto |

@@ -83,22 +83,33 @@ def replay_signal(hourly, day_open_ms, anchor_price, params, hour=RUN_HOUR, tz=T
             'target_hit': hit}
 
 
-def one_at_a_time(results):
-    """Tiene solo le operazioni che si sarebbero proposte con una sola operazione aperta per simbolo."""
-    kept, busy_until = [], None
+def at_most(results, n):
+    """Tiene solo le operazioni che si sarebbero aperte con al massimo `n` in corso insieme (None: nessun limite)."""
+    if n is None:
+        return list(results)
+    kept, ends = [], []
     for res in results:
-        if busy_until is None or res['run'] >= busy_until:
+        ends = [e for e in ends if e > res['run']]
+        if len(ends) < n:
             kept.append(res)
-            busy_until = res['end']
+            ends.append(res['end'])
     return kept
 
 
 def stats(results):
-    """n, win rate, expectancy netta per operazione e profit factor delle operazioni eseguite."""
-    nets = np.array([r['net'] for r in results if r.get('filled')], dtype=float)
+    """
+    Operazioni eseguite: n, win rate, expectancy netta, profit factor, peggiore. Più, in multipli dell'importo di una
+    singola operazione: `tot` la somma dei rendimenti, `dd` la massima discesa della somma, `max_open` quante
+    operazioni sono state in corso insieme (cioè il capitale che serve).
+    """
+    done = sorted((r for r in results if r.get('filled')), key=lambda r: r['end'])
+    nets = np.array([r['net'] for r in done], dtype=float)
     if not len(nets):
-        return {'n': 0, 'win': None, 'exp': None, 'pf': None, 'worst': None}
+        return {'n': 0, 'win': None, 'exp': None, 'pf': None, 'worst': None, 'tot': 0.0, 'dd': 0.0, 'max_open': 0}
     loss = -nets[nets < 0].sum()
+    total = np.concatenate([[0.0], nets.cumsum()])
     return {'n': int(len(nets)), 'win': round(float((nets > 0).mean()), 4), 'exp': round(float(nets.mean()), 6),
             'pf': round(float(nets[nets > 0].sum() / loss), 4) if loss > 0 else None,
-            'worst': round(float(nets.min()), 6)}
+            'worst': round(float(nets.min()), 6), 'tot': round(float(total[-1]), 6),
+            'dd': round(float((np.maximum.accumulate(total) - total).max()), 6),
+            'max_open': max(sum(o['run'] <= r['run'] < o['end'] for o in done) for r in done)}

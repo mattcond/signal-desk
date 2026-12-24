@@ -44,6 +44,9 @@ docker compose exec signal_desk python -m scripts.mine_rules
 - `reports/<run>/<simbolo>/rules.csv`: per ogni regola il walk-forward di forge, il backtest (`bt_`), il replay "come si
   opera" sugli stessi segnali (`op_`) e con una operazione alla volta (`one_`), prima (`is_`) e dopo (`ho_`) l'inizio
   dell'holdout.
+- `reports/<run>/<simbolo>/limits.csv`: lo stesso replay con al massimo 1, 2, 3 e infinite operazioni insieme. Serve a
+  scegliere `MAX_PER_SYMBOL` in `.env`; `tot` e `dd` sono in multipli dell'importo di una operazione, `max_open` è
+  quante ne servono insieme.
 - `rules/<run>/<simbolo>/manifest.yaml`: il catalogo. Per usare una regola mettere `enabled: true`; per smettere, `false`.
   Vale dal giro successivo, senza riavvii. Le operazioni già aperte non cambiano.
 

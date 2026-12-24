@@ -83,9 +83,16 @@ class AggregateTest(unittest.TestCase):
     def test_una_operazione_alla_volta(self):
         runs = [{'run': 0, 'end': 10, 'filled': True, 'net': 0.1}, {'run': 5, 'end': 20, 'filled': True, 'net': 9.0},
                 {'run': 10, 'end': 30, 'filled': True, 'net': -0.05}]
-        kept = replay.one_at_a_time(runs)
+        kept = replay.at_most(runs, 1)
         self.assertEqual([r['run'] for r in kept], [0, 10])
-        self.assertEqual(replay.stats(kept), {'n': 2, 'win': 0.5, 'exp': 0.025, 'pf': 2.0, 'worst': -0.05})
+        self.assertEqual(replay.stats(kept), {'n': 2, 'win': 0.5, 'exp': 0.025, 'pf': 2.0, 'worst': -0.05,
+                                              'tot': 0.05, 'dd': 0.05, 'max_open': 1})
+
+    def test_piu_operazioni_insieme(self):
+        runs = [{'run': t, 'end': t + 25, 'filled': True, 'net': 0.01} for t in range(0, 50, 10)]
+        self.assertEqual([[r['run'] for r in replay.at_most(runs, n)] for n in (1, 2, None)],
+                         [[0, 30], [0, 10, 30, 40], [0, 10, 20, 30, 40]])
+        self.assertEqual([replay.stats(replay.at_most(runs, n))['max_open'] for n in (1, 2, None)], [1, 2, 3])
 
     def test_i_limiti_non_eseguiti_non_sono_operazioni(self):
         self.assertEqual(replay.stats([{'filled': False}])['n'], 0)

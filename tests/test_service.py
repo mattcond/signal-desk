@@ -1,7 +1,9 @@
 """Il servizio: giro quotidiano e tasti, con tabella e candele in memoria (prezzi piatti a 100)."""
 
+import os
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -134,13 +136,20 @@ class DailyRun(Base):
         self.assertIn('AAA: candele 1d non aggiornate', out[0]['text'])
         self.assertIn('BBB', out[1]['text'])
 
-    def test_al_massimo_tre_le_migliori(self):
+    def test_nessun_tetto_fra_simboli_diversi(self):
         names = ('AAA', 'BBB', 'CCC', 'DDD')
-        self.market = Market(names)
-        self.rules = {n: [rule(expectancy=e)] for n, e in zip(names, (0.01, 0.04, 0.03, 0.02))}
-        out = self.evaluate()
-        self.assertEqual([r['symbol'] for r in self.store.rows.values()], ['BBB', 'CCC', 'DDD'])
-        self.assertIn('Segnale anche su AAA', out[0]['text'])
+        self.market, self.rules = Market(names), {n: [rule()] for n in names}
+        self.evaluate()
+        self.assertEqual([r['symbol'] for r in self.store.rows.values()], list(names))
+
+    def test_oltre_il_limite_il_segnale_arriva_con_l_avviso(self):
+        self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY, BAR + 2 * DAY), target_h=9)]}
+        for n, expected in (('1', [False, True, True]), ('2', [False, False, True])):
+            self.store = MemoryStore()
+            with mock.patch.dict(os.environ, {'MAX_PER_SYMBOL': n}):
+                last = [self.evaluate(RUN + day * DAY)[-1] for day in range(3)]
+            self.assertEqual(['Limite di ordini superato' in m['text'] for m in last], expected)
+            self.assertEqual([len(m['buttons']) for m in last], [2, 2, 2])
 
     def test_fra_piu_regole_vince_la_migliore(self):
         self.rules = {'AAA': [rule('R1', expectancy=0.01), rule('R2', expectancy=0.03),
@@ -189,13 +198,6 @@ class MarketTrade(Base):
         self.tap('1:scarto')
         self.assertIn('scartata', self.tap('1:comprato')['text'])
         self.assertEqual(self.store.rows[1]['state'], 'SCARTATA')
-
-    def test_simbolo_occupato_niente_nuovi_segnali(self):
-        self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY))]}
-        self.evaluate()
-        self.tap('1:comprato')
-        self.evaluate(RUN + DAY)
-        self.assertEqual(len(self.store.rows), 1)
 
 
 class LimitTrade(Base):

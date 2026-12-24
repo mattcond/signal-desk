@@ -5,12 +5,13 @@ Le decisioni del giro quotidiano (`evaluate`) e dei tasti (`act`).
 """
 
 import logging
+import os
+from collections import Counter
 
 from signal_desk import data, messages
 from signal_desk.clock import DAY_MS, HOUR_MS, day_start, local, run_time_ms
 
 log = logging.getLogger('signal_desk')
-MAX_ACTIVE = 3
 MAX_GAP_FRACTION = 0.01
 
 
@@ -90,12 +91,17 @@ def best_signal(symbol, rules, source, now):
     if rule['entry_mode'] == 'limit':
         entry = float(kpi[rule['buy_price_anchor']].iloc[-1]) * (1.0 - rule['buy_drop_pct'])
         deadline = run_time_ms(bar_time + DAY_MS * (1 + rule['buy_delay_bar']))
-    return {'expectancy': rule['walk_forward']['expectancy'],
-            'row': {'symbol': symbol, 'rule_id': rule['alpha_id'], 'bar_time': bar_time, 'state': 'PROPOSTA',
-                    'entry_mode': rule['entry_mode'], 'entry_price': entry, 'entry_time': now,
-                    'entry_deadline': deadline, 'target_price': entry * (1.0 + rule['sell_pct']),
-                    'target_h': rule['target_h'], 'expires_at': expiry(now, rule['target_h']), 'checked_from': now,
-                    'fee': rule['fee']}}
+    return {'symbol': symbol, 'rule_id': rule['alpha_id'], 'bar_time': bar_time, 'state': 'PROPOSTA',
+            'entry_mode': rule['entry_mode'], 'entry_price': entry, 'entry_time': now, 'entry_deadline': deadline,
+            'target_price': entry * (1.0 + rule['sell_pct']), 'target_h': rule['target_h'],
+            'expires_at': expiry(now, rule['target_h']), 'checked_from': now, 'fee': rule['fee']}
+
+
+def max_per_symbol():
+    value = os.environ.get('MAX_PER_SYMBOL') or '1'
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError("MAX_PER_SYMBOL deve essere un intero da 1 in su")
+    return int(value)
 
 
 def evaluate(store, source, catalog, now):
@@ -111,30 +117,21 @@ def evaluate(store, source, catalog, now):
             log.exception('operazione %s', p['id'])
             notes.append(f"{messages.title(p)}: non riesco a controllarla ({type(e).__name__})")
 
-    busy = {p['symbol'] for p in current}
-    found = []
+    limit, in_progress, proposals = max_per_symbol(), Counter(p['symbol'] for p in current), []
     for symbol in source.symbols():
-        if symbol not in rules or symbol in busy or store.has_signal(symbol, day_start(now) - DAY_MS):
+        if symbol not in rules or store.has_signal(symbol, day_start(now) - DAY_MS):
             continue
         try:
-            signal = best_signal(symbol, rules[symbol], source, now)
-            if signal:
-                found.append(signal)
+            row = best_signal(symbol, rules[symbol], source, now)
+            if row:
+                over = limit if in_progress[symbol] >= limit else None
+                proposals.append(messages.proposal({**row, 'id': store.insert(row)}, over_limit=over))
         except ValueError as e:
             notes.append(f"{symbol}: {e}. Saltato")
         except Exception as e:                       # un simbolo in errore non ferma gli altri
             log.exception('simbolo %s', symbol)
             notes.append(f"{symbol}: errore nella valutazione ({type(e).__name__}). Saltato")
 
-    found.sort(key=lambda s: -s['expectancy'])
-    free = max(MAX_ACTIVE - len(current), 0)
-    proposals = []
-    for signal in found[:free]:
-        row = signal['row']
-        proposals.append(messages.proposal({**row, 'id': store.insert(row)}))
-    if found[free:]:
-        notes.append(f"Segnale anche su {', '.join(s['row']['symbol'] for s in found[free:])}, "
-                     f"non proposto: hai già {MAX_ACTIVE} operazioni")
     if not rules:
         notes.append("Nessuna regola abilitata nel catalogo")
 
