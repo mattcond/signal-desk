@@ -1,0 +1,7 @@
+forgedge==0.4.0
+pandas
+numpy
+PyYAML
+PyMySQL
+cryptography
+tzdata

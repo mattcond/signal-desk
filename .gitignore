@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# signal-desk: regole estratte e report restano in locale
+rules/*
+!rules/.gitkeep
+reports/*
+!reports/.gitkeep

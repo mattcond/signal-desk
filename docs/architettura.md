@@ -1,7 +1,6 @@
 # signal-desk: processo operativo e architettura
 
-> Piano condiviso prima dello sviluppo. Nessun codice descritto qui esiste ancora, salvo `scripts/mine_rules.py`
-> (copia da adattare).
+> Stato: la fase 0 è scritta (`scripts/mine_rules.py`, `scripts/replay.py`); il resto è ancora piano.
 
 ## Obiettivo
 
@@ -112,12 +111,11 @@ Telegram esiste già e n8n è raggiungibile in HTTPS. Il flusso dei tasti accett
 chiamata fallisce, n8n manda un messaggio di errore.
 
 ### Estrazione
-Parte da `scripts/mine_rules.py`, da adattare:
-- leggere la tabella delle candele senza importare moduli di QHF;
-- soglie per l'1d: discovery 2022–2025, verifica sul 2026;
+`scripts/mine_rules.py` (uso nel README):
+- discovery fino al 2025, verifica sul 2026;
 - solo long, `target_hit_col="high"`;
-- scrivere il catalogo: per ogni regola l'evento e i parametri, più un manifest con versione di forgedge, parametri di
-  lettura, statistiche e il flag di abilitazione.
+- catalogo per simbolo: evento e parametri di ogni regola, più un `manifest.yaml` con versione di forgedge, statistiche
+  e il flag di abilitazione.
 
 Criteri per abilitare una regola: almeno 20 trade fuori campione, expectancy positiva al netto delle fee, non
 duplicata. La soglia dei 20 si rivede dopo la prima estrazione.
