@@ -45,6 +45,7 @@ import argparse
 import dataclasses
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -187,7 +188,17 @@ def read_candles_csv(path, symbol, timeframe):
 # ---------------------------------------------------------------------------------------------------------------
 
 def run_forge(train, symbol, args):
+    from unittest import mock
+
     from forgedge import forge, forge_preset
+    from forgedge.composition import grade_guided_compose
+
+    # forgedge elenca in memoria tutte le coppie di eventi: quelli di grado D sono quasi tutti, da soli portano il picco
+    # a diversi GB, e ne nascono al massimo 200 combinazioni. Qui si combinano solo gli altri; da soli restano valutati.
+    def compose_without_d(candidates, contracts, *rest, **kwargs):
+        useful = [c for c in contracts if c.alpha_score is not None and c.alpha_score.grade != 'D']
+        return grade_guided_compose(candidates, useful, *rest, **kwargs)
+
     overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode}
     if args.tpm_mode == 'ranged':
         overrides['tpm_tolerance'] = args.tpm_tolerance
@@ -198,9 +209,10 @@ def run_forge(train, symbol, args):
         floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
-    return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
-                 alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
-                 n_jobs=args.n_jobs, progress=True, run_registry=False)
+    with mock.patch.object(sys.modules['forgedge.forge'], 'grade_guided_compose', compose_without_d):
+        return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
+                     alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
+                     n_jobs=args.n_jobs, progress=True, run_registry=False)
 
 
 def candidates_of(result, kpi_train):
@@ -344,7 +356,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
               'holdout_positive_backtest': positive('ho_bt_exp'), 'holdout_positive_replay': positive('ho_one_exp')}
     with open(os.path.join(report_dir, 'run.json'), 'w', encoding='utf-8') as f:
         json.dump({**meta, 'data_1d': info, 'data_1h': info_1h, 'seconds_forge': seconds, 'counts': counts,
-                   'params': {k: v for k, v in vars(args).items() if k not in ('symbol', 'run_id', 'csv')},
+                   'params': {k: v for k, v in vars(args).items() if k not in ('symbol', 'run_id', 'csv', 'worker')},
                    'python': sys.version.split()[0]}, f, indent=2, ensure_ascii=False, default=str)
     print(f"{symbol}: {json.dumps(counts)}\n  regole in {rules_dir}\n  report in {report_dir}", flush=True)
 
@@ -374,8 +386,17 @@ def build_parser():
     p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
     p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))
     p.add_argument('--run-id')
+    p.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--dry-run', action='store_true', help="legge e controlla i dati, senza lanciare forge")
     return p
+
+
+def killed_reason(number):
+    """Perché un processo è morto senza poter scrivere un errore, dal numero del segnale."""
+    name = signal.Signals(number).name
+    if number == signal.SIGKILL:
+        return f"interrotto dal sistema ({name}), quasi sempre per memoria esaurita. Prova con --n-jobs 1"
+    return f"interrotto dal segnale {name}"
 
 
 def strip_symbols(argv):
@@ -412,14 +433,16 @@ def main(argv=None):
         return 1
     run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
 
-    # Più simboli: un processo per simbolo, così la memoria si libera a ogni giro.
-    if len(symbols) > 1 and not args.dry_run:
+    # Un processo per simbolo: la memoria si libera a ogni giro e, se uno viene ucciso, lo si vede da qui.
+    if not args.worker and not args.dry_run:
         failed = []
-        base = strip_symbols(argv) + ['--run-id', run_id]
+        base = strip_symbols(argv) + ['--run-id', run_id, '--worker']
         for symbol in symbols:
             code = subprocess.run([sys.executable, os.path.abspath(__file__)] + base + ['--symbol', symbol]).returncode
             if code:
                 failed.append(symbol)
+                if code < 0:
+                    print(f"{symbol}: {killed_reason(-code)}", file=sys.stderr, flush=True)
         if failed:
             print(f"Falliti: {', '.join(failed)}", file=sys.stderr)
         return 1 if failed else 0

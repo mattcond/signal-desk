@@ -7,6 +7,7 @@ Esecuzione, dalla root della repo:
 """
 
 import importlib.util
+import io
 import os
 import tempfile
 import unittest
@@ -131,6 +132,17 @@ class Sources(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, 'DB_HOST'):
                 data.query('SELECT 1')
+
+
+class KilledWorker(unittest.TestCase):
+    def test_il_motivo_si_vede_e_si_prosegue(self):
+        codes = [mock.Mock(returncode=c) for c in (-9, 0)]
+        with mock.patch.object(mr.subprocess, 'run', side_effect=codes) as run, \
+                mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertEqual(mr.main(['--csv', 'x.csv', '--symbol', 'AAA', '--symbol', 'BBB']), 1)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn('AAA: interrotto dal sistema (SIGKILL), quasi sempre per memoria esaurita', err.getvalue())
+        self.assertIn('Falliti: AAA\n', err.getvalue())
 
 
 class CsvReading(unittest.TestCase):
