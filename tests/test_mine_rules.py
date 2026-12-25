@@ -120,6 +120,13 @@ class Selection(unittest.TestCase):
         self.assertEqual(mr.select_rules(rows, signals), ['best', 'other'])
 
 
+class HoldoutVeto(unittest.TestCase):
+    def test_positiva_e_con_abbastanza_operazioni(self):
+        for n, exp, expected in ((10, 0.001, True), (9, 0.5, False), (30, 0.0, False), (30, -0.01, False),
+                                 (0, None, False)):
+            self.assertEqual(mr.survives_holdout({'ho_one_n': n, 'ho_one_exp': exp}), expected)
+
+
 class Sources(unittest.TestCase):
     def test_table_name_is_validated(self):
         with mock.patch.dict(os.environ, {'CANDLE_TABLE': 'qhf_db.candle'}):

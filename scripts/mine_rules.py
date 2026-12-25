@@ -11,8 +11,10 @@ Per ogni simbolo:
 4. tiene le regole EDGE/PARTIAL-EDGE solo long, con almeno --min-oos-trades trade fuori campione (walk-forward),
    expectancy netta positiva e non duplicate (segnali sovrapposti oltre --overlap-threshold con una regola migliore);
 5. rigioca ogni regola tenuta come si opererà davvero: acquisto alle 8 di Roma, limite di vendita subito attivo;
-6. scrive il catalogo in <rules-dir>/<run-id>/<simbolo>/ (tutte le regole con `enabled: false`: le abiliti tu) e il
-   report in <reports-dir>/<run-id>/<simbolo>/.
+6. scrive il report di tutte in <reports-dir>/<run-id>/<simbolo>/ e il catalogo in <rules-dir>/<run-id>/<simbolo>/.
+   Nel catalogo entrano solo le regole che nell'holdout, rigiocate con una operazione alla volta, sono positive e
+   hanno almeno --min-holdout-trades operazioni (--no-holdout-filter per averle tutte). Nascono con `enabled: false`:
+   le abiliti tu.
 
 Non scrive nel database e non chiama l'exchange.
 
@@ -36,6 +38,8 @@ Avvertenze:
 - bt_* è il backtest di forgedge (compra alle 00:00 UTC), op_* il replay sugli stessi segnali, one_* il replay con
   una sola operazione aperta alla volta, che è quello che vedrai.
 - I numeri "is_" sono sul periodo su cui la regola è stata scelta: contano il walk-forward e "ho_".
+- Il filtro sull'holdout è un veto: i numeri "ho_" delle regole nel catalogo sono scelti fra i positivi, quindi
+  gonfiati. La verifica vera è sui dati successivi.
 - Le regole di uno stesso run sono correlate, e un holdout è un solo regime di mercato.
 
 Codice di uscita: 0 se tutti i simboli sono andati bene, 1 se almeno uno è fallito.
@@ -66,6 +70,7 @@ MIN_HOLDOUT_BARS = 180       # sei mesi
 MAX_GAP_FRACTION = 0.01      # oltre l'1% di barre mancanti si ferma (--allow-gaps per andare avanti)
 OVERLAP_THRESHOLD = 0.70     # due regole con segnali sovrapposti più di così sono duplicate
 MIN_OOS_TRADES = 20
+MIN_HOLDOUT_TRADES = 10
 LIMITS = (1, 2, 3, None)     # operazioni insieme da confrontare in limits.csv (None: nessun limite)
 
 
@@ -172,6 +177,14 @@ def select_rules(rows, signals, min_trades=MIN_OOS_TRADES, overlap=OVERLAP_THRES
     return kept
 
 
+def survives_holdout(numbers, min_trades=MIN_HOLDOUT_TRADES):
+    """
+    Veto dell'holdout, sul replay con una operazione alla volta: abbastanza operazioni e rendimento medio positivo.
+    Toglie le regole che hanno già fallito; non dimostra che le altre funzionino.
+    """
+    return numbers['ho_one_n'] >= min_trades and numbers['ho_one_exp'] > 0
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Lettura delle candele
 # ---------------------------------------------------------------------------------------------------------------
@@ -188,16 +201,8 @@ def read_candles_csv(path, symbol, timeframe):
 # ---------------------------------------------------------------------------------------------------------------
 
 def run_forge(train, symbol, args):
-    from unittest import mock
-
     from forgedge import forge, forge_preset
-    from forgedge.composition import grade_guided_compose
-
-    # forgedge elenca in memoria tutte le coppie di eventi: quelli di grado D sono quasi tutti, da soli portano il picco
-    # a diversi GB, e ne nascono al massimo 200 combinazioni. Qui si combinano solo gli altri; da soli restano valutati.
-    def compose_without_d(candidates, contracts, *rest, **kwargs):
-        useful = [c for c in contracts if c.alpha_score is not None and c.alpha_score.grade != 'D']
-        return grade_guided_compose(candidates, useful, *rest, **kwargs)
+    from forgedge.composition import GradePairingConfig
 
     overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode}
     if args.tpm_mode == 'ranged':
@@ -209,10 +214,10 @@ def run_forge(train, symbol, args):
         floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
-    with mock.patch.object(sys.modules['forgedge.forge'], 'grade_guided_compose', compose_without_d):
-        return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
-                     alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
-                     n_jobs=args.n_jobs, progress=True, run_registry=False)
+    return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
+                 alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
+                 grade_pairing_config=GradePairingConfig(max_components=args.max_components),
+                 n_jobs=args.n_jobs, progress=True, run_registry=False)
 
 
 def candidates_of(result, kpi_train):
@@ -325,7 +330,6 @@ def mine_symbol(symbol, args, daily, hours, run_id):
     result.summary().to_csv(os.path.join(report_dir, 'summary.csv'), index=False)
     rows, signals = candidates_of(result, train)
     kept = select_rules(rows, signals, args.min_oos_trades, args.overlap_threshold)
-    export_kept(result, kept, rules_dir)
 
     hourly = replay.Hourly(hours)
     by_id = {r['alpha_id']: r for r in rows}
@@ -335,10 +339,14 @@ def mine_symbol(symbol, args, daily, hours, run_id):
         numbers, by_limit = compare_rule(row, kpi, hourly, cut, args)
         limits += by_limit
         params = row['rule'].params
-        table.append({'alpha_id': alpha_id, 'verdict': row['verdict'], 'expression': row['rule'].expression,
+        exported = args.no_holdout_filter or survives_holdout(numbers, args.min_holdout_trades)
+        table.append({'alpha_id': alpha_id, 'exported': exported, 'verdict': row['verdict'], 'expression': row['rule'].expression,
                       'entry_mode': params.buy_type, 'sell_pct': float(params.sell_pct),
                       'target_h': int(params.target_h), 'wf_n': row['oos_n'], 'wf_exp': row['oos_exp'], **numbers})
-        rules.append(manifest_rule(row, numbers))
+        if exported:
+            rules.append(manifest_rule(row, numbers))
+    if rules:
+        export_kept(result, [r['alpha_id'] for r in rules], rules_dir)
     pd.DataFrame(table).to_csv(os.path.join(report_dir, 'rules.csv'), index=False)
     pd.DataFrame(limits).to_csv(os.path.join(report_dir, 'limits.csv'), index=False)
 
@@ -353,7 +361,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
         return int(sum(1 for r in table if (r.get(column) or 0) > 0))
 
     counts = {'candidates': len(result.candidates), 'tradeable': len(rows), 'kept': len(kept),
-              'holdout_positive_backtest': positive('ho_bt_exp'), 'holdout_positive_replay': positive('ho_one_exp')}
+              'exported': len(rules), 'holdout_positive_backtest': positive('ho_bt_exp'), 'holdout_positive_replay': positive('ho_one_exp')}
     with open(os.path.join(report_dir, 'run.json'), 'w', encoding='utf-8') as f:
         json.dump({**meta, 'data_1d': info, 'data_1h': info_1h, 'seconds_forge': seconds, 'counts': counts,
                    'params': {k: v for k, v in vars(args).items() if k not in ('symbol', 'run_id', 'csv', 'worker')},
@@ -376,7 +384,13 @@ def build_parser():
     p.add_argument('--tpm-mode', default='floor', choices=['floor', 'ranged'])
     p.add_argument('--tpm-tolerance', type=float, default=2.0, help="semi-ampiezza della banda con ranged")
     p.add_argument('--grades', default='A,B', help="gradi Alpha ammessi al backtest; all per tutti")
+    p.add_argument('--max-components', type=int, default=2, choices=[2, 3],
+                   help="condizioni per regola: 2 solo coppie, 3 anche triple")
     p.add_argument('--min-oos-trades', type=int, default=MIN_OOS_TRADES)
+    p.add_argument('--min-holdout-trades', type=int, default=MIN_HOLDOUT_TRADES,
+                   help="operazioni minime nell'holdout per entrare nel catalogo")
+    p.add_argument('--no-holdout-filter', action='store_true',
+                   help="mette nel catalogo anche le regole che nell'holdout perdono o operano poco")
     p.add_argument('--overlap-threshold', type=float, default=OVERLAP_THRESHOLD)
     p.add_argument('--run-hour', type=int, default=replay.RUN_HOUR, help="ora di Roma in cui operi")
     p.add_argument('--min-train-bars', type=int, default=MIN_TRAIN_BARS)
