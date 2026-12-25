@@ -61,7 +61,7 @@ class Market:
     def symbols(self):
         return self.names
 
-    def kpi(self, candles):
+    def kpi(self, candles, config):
         return candles
 
     def candles(self, symbol, timeframe, since=0):
@@ -85,7 +85,7 @@ class Fires:
 
 
 def rule(alpha_id='R1', bars=(BAR,), expectancy=0.01, **over):
-    return {'alpha_id': alpha_id, 'candidate': Fires(*bars), 'data_first': START, 'entry_mode': 'market',
+    return {'alpha_id': alpha_id, 'candidate': Fires(*bars), 'data_first': START, 'kpi': None, 'entry_mode': 'market',
             'buy_drop_pct': 0.02, 'buy_delay_bar': 1, 'buy_price_anchor': 'close', 'sell_pct': 0.05, 'target_h': 2,
             'fee': 0.001, 'walk_forward': {'expectancy': expectancy}, **over}
 
@@ -150,6 +150,18 @@ class DailyRun(Base):
                 last = [self.evaluate(RUN + day * DAY)[-1] for day in range(3)]
             self.assertEqual(['Limite di ordini superato' in m['text'] for m in last], expected)
             self.assertEqual([len(m['buttons']) for m in last], [2, 2, 2])
+
+    def test_chi_si_chiude_stamattina_non_conta_nel_limite(self):
+        self.rules = {'AAA': [rule(bars=(BAR, BAR + DAY, BAR + 2 * DAY))]}
+        self.evaluate()
+        self.tap('1:comprato')
+        self.assertIn('Limite di ordini superato', self.evaluate(RUN + DAY)[-1]['text'])
+        self.tap('2:scarto', RUN + DAY)
+        self.market.changes[('1h', RUN + 30 * HOUR)] = {'high': 110.0}
+        out = self.evaluate(RUN + 2 * DAY)
+        self.assertEqual(self.buttons(out[1]), ['1:target', '1:aperta'])
+        self.assertNotIn('Limite di ordini superato', out[-1]['text'])
+        self.assertEqual(self.buttons(out[-1]), ['3:comprato', '3:scarto'])
 
     def test_fra_piu_regole_vince_la_migliore(self):
         self.rules = {'AAA': [rule('R1', expectancy=0.01), rule('R2', expectancy=0.03),
@@ -225,6 +237,23 @@ class LimitTrade(Base):
         self.tap('1:eseguito', RUN + DAY)
         row = self.store.rows[1]
         self.assertEqual((row['state'], row['entry_time'], row['expires_at']), ('APERTA', fill, RUN + 3 * DAY))
+
+    def test_prezzo_gia_sotto_il_limite_si_compra_a_mercato(self):
+        self.market.changes[('1h', RUN - HOUR)] = {'close': 96.0}
+        self.assertIn('A mercato, circa <code>96</code>', self.evaluate()[1]['text'])
+        self.assertAlmostEqual(self.store.rows[1]['target_price'], 96 * 1.05)
+
+    def test_comprata_ieri_e_gia_da_vendere(self):
+        for target_h, high, expected in ((0, 100.0, ['1:scadenza']), (5, 110.0, ['1:target', '1:aperta'])):
+            self.setUp()
+            self.rules = {'AAA': [rule(entry_mode='limit', target_h=target_h, bars=(BAR, BAR + DAY))]}
+            self.evaluate()
+            self.tap('1:comprato')
+            self.market.changes = {('1h', RUN + 2 * HOUR): {'low': 97.0}, ('1h', RUN + 5 * HOUR): {'high': high}}
+            out = self.evaluate(RUN + DAY)
+            self.assertNotIn('limite di vendita', out[1]['text'])
+            self.assertNotIn('Limite di ordini superato', out[2]['text'])
+            self.assertEqual(self.buttons(self.tap('1:eseguito', RUN + DAY)), expected)
 
     def test_mai_eseguito_si_annulla(self):
         self.evaluate()

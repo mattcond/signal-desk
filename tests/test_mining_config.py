@@ -1,0 +1,91 @@
+"""Il file di configurazione dell'estrazione (scripts/mining_config.py) e la KPI Table configurabile."""
+
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+
+import numpy as np
+import pandas as pd
+
+from scripts import mine_rules, mining_config
+from signal_desk import data
+from signal_desk.clock import DAY_MS
+
+EXAMPLE = os.path.join(mine_rules.ROOT, 'config', 'mining.example.yaml')
+
+
+def parse(*argv):
+    return mining_config.parse(mine_rules.build_parser(), list(argv))
+
+
+class ConfigFile(unittest.TestCase):
+    def config(self, text, *argv):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'c.yaml')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+            return parse('--config', path, *argv)
+
+    def error(self, text, *argv):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            self.config(text, *argv)
+        return err.getvalue()
+
+    def test_l_esempio_corrisponde_ai_valori_predefiniti(self):
+        example, default = vars(parse('--config', EXAMPLE)), vars(parse())
+        self.assertEqual({**example, 'config': None}, default)
+
+    def test_l_esempio_elenca_tutte_le_opzioni(self):
+        known = {a.dest for a in mine_rules.build_parser()._actions} - mining_config.INTERNAL
+        self.assertEqual(set(mining_config.read(EXAMPLE)), known | {'symbols', 'kpi', 'forge'})
+
+    def test_valori_dal_file(self):
+        args = self.config('symbols: [AAA]\nmin_tpm: 4\ntpm_mode: ranged\ngrades: [A, B, C]\nallow_gaps: true\n'
+                           'holdout_start: 2025-06-01\nforge: {min_win_rate: 0.5, horizon_grid: [1, 2]}\n')
+        self.assertEqual((args.symbol, args.min_tpm, args.tpm_mode, args.grades, args.allow_gaps, args.holdout_start),
+                         (['AAA'], 4.0, 'ranged', 'A,B,C', True, '2025-06-01'))
+        self.assertEqual(args.forge, {'min_win_rate': 0.5, 'horizon_grid': (1, 2)})
+
+    def test_file_e_parametri_si_escludono(self):
+        self.assertIn('--config non si combina con altri parametri (min_tpm)', self.error('fee: 0.001', '--min-tpm=2'))
+        self.assertTrue(self.config('fee: 0.001', '--dry-run').dry_run)
+
+    def test_il_processo_di_un_simbolo_tiene_il_suo(self):
+        args = self.config('symbols: [AAA, BBB]\nrun_id: x', '--run-id', 'y', '--worker', '--symbol', 'BBB')
+        self.assertEqual((args.symbol, args.run_id), (['BBB'], 'y'))
+
+    def test_errori_chiari(self):
+        for text, expected in (('min_tmp: 3', 'chiave sconosciuta: min_tmp'), ('preset: forte', "'forte' non valido"),
+                               ('min_tpm: tanto', 'non è un numero'), ('allow_gaps: 3', 'true o false'),
+                               ('forge: {pippo: 1}', 'forge: sconosciuti pippo'), ('- a', 'chiave: valore'),
+                               ('kpi: {indicators: {rsii: true}}', 'sconosciuti rsii'),
+                               ('kpi: {indicators: {rsi: {periods: [0]}}}', 'interi positivi'),
+                               ('kpi: {indicators: {rsi: {columns: [prezzo]}}}', 'columns fra')):
+            self.assertIn(expected, self.error(text))
+
+
+class KpiTable(unittest.TestCase):
+    def setUp(self):
+        close = 100 * np.exp(np.random.default_rng(0).normal(0, 0.03, 300).cumsum())
+        self.candles = pd.DataFrame({'open_time': np.arange(300) * DAY_MS, 'open': close, 'high': close * 1.02,
+                                     'low': close * 0.98, 'close': close, 'volume': 1.0 + np.arange(300)})
+
+    def test_si_cambia_solo_cio_che_si_indica(self):
+        base = set(data.build_kpi(self.candles))
+        table = set(data.build_kpi(self.candles, data.resolve_kpi(
+            {'indicators': {'rsi': {'periods': [7]}, 'aroon': True, 'bollinger_bands': False},
+             'lags': [{'columns': ['close_rsi_07'], 'periods': [1]}]})))
+        self.assertEqual({c for c in base - table if 'rsi' not in c and 'bb' not in c}, set())
+        self.assertTrue(any('aroon' in c for c in table - base))
+        self.assertTrue({'close_rsi_07'} < {c for c in table if 'rsi' in c})
+        self.assertFalse(any('rsi_14' in c or 'bb_' in c for c in table))
+
+    def test_colonna_di_lag_inesistente(self):
+        with self.assertRaisesRegex(ValueError, 'colonne inesistenti: pippo'):
+            data.build_kpi(self.candles, data.resolve_kpi({'lags': [{'columns': ['pippo'], 'periods': [1]}]}))
+
+
+if __name__ == '__main__':
+    unittest.main()

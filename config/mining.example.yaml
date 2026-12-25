@@ -1,0 +1,72 @@
+# Parametri dell'estrazione. Copiare in config/mining.yaml, modificare e lanciare:
+#
+#     python -m scripts.mine_rules --config config/mining.yaml
+#
+# Questi sono i valori predefiniti: si può cancellare tutto ciò che non si cambia. Una chiave sbagliata è un errore.
+
+# --- Dati -------------------------------------------------------------------------------------------------------
+symbols:                    # lista, es. [DOGEUSDC, SUIUSDC]; vuoto: tutti
+csv:                        # file di candele; vuoto: database
+holdout_start: 2026-01-01   # forge vede solo le candele precedenti
+min_train_bars: 700         # candele 1d minime prima dell'holdout
+min_holdout_bars: 180       # e dopo
+allow_gaps: false           # true: prosegue anche se manca più dell'1% delle candele
+
+# --- Ricerca delle regole (forgedge) ----------------------------------------------------------------------------
+preset: balanced            # sniper, balanced, sweep, burst
+min_tpm: 1.0                # attivazioni al mese: minimo con floor, centro della banda con ranged
+tpm_mode: floor             # floor o ranged
+tpm_tolerance: 2.0          # semi-ampiezza della banda, solo con ranged
+grades: [A, B]              # gradi ammessi al backtest; [all] per tutti
+max_components: 2           # condizioni per regola: 2 (coppie) o 3 (anche triple)
+fee: 0.002                  # per lato: 0.002 = 0,2%
+n_jobs: 4                   # processi in parallelo
+
+# Soglie del preset da cambiare; vuoto: quelle del preset. Disponibili: max_dispersion, dispersion_margin,
+# min_episodes, event_counting, min_lift, min_cohens_d, fdr_q, oos_max_p, horizon_grid, rd_min_tpm,
+# min_profit_factor, min_win_rate, min_pf_score_tpm, min_fill_rate_opt
+forge:
+  # horizon_grid: [1, 2, 3, 5]    # durate provate, in giorni
+  # min_profit_factor: 1.5
+  # min_win_rate: 0.5
+
+# --- Scelta delle regole ----------------------------------------------------------------------------------------
+min_oos_trades: 20          # trade minimi nel walk-forward
+overlap_threshold: 0.7      # sopra questa sovrapposizione due regole sono duplicate
+min_holdout_trades: 10      # operazioni minime nell'holdout per entrare nel catalogo
+no_holdout_filter: false    # true: catalogo anche per le regole che nell'holdout perdono
+run_hour: 8                 # ora di Roma in cui operi; deve coincidere con quella del flusso n8n
+
+# --- Risultati --------------------------------------------------------------------------------------------------
+run_id:                     # nome della cartella; vuoto: data e ora
+rules_dir:                  # vuoto: rules/
+reports_dir:                # vuoto: reports/
+
+# --- KPI Table --------------------------------------------------------------------------------------------------
+# Per ogni indicatore: false lo spegne, true lo accende con i valori predefiniti, periods e columns lo modificano.
+# I periodi sono in giorni. Più colonne vuol dire più regole provate: più tempo e più risultati dovuti al caso.
+# La configurazione finisce nel manifest delle regole, e il servizio calcola gli stessi indicatori.
+kpi:
+  candle_features: true     # corpo, ombre, ampiezza e gap della candela
+  lags: []                  # valori dei giorni prima, es. [{columns: [close_rsi_14], periods: [1, 2]}]
+  indicators:
+    moving_average:  {periods: [3, 9, 12, 25, 96, 168], columns: [close, high, low, volume]}
+    ema:             {periods: [3, 9, 12, 25, 96, 168], columns: [close, high, low]}
+    volatility:      {periods: [5, 12, 24, 96, 168], columns: [close]}
+    min:             {periods: [3, 6, 12, 24, 48, 96, 168], columns: [close, high, low]}
+    max:             {periods: [3, 6, 12, 24, 48, 96, 168], columns: [close, high, low]}
+    return:          {periods: [1, 3, 6, 12, 24, 48, 96, 168], columns: [close]}
+    rsi:             {periods: [14, 25], columns: [close]}
+    bollinger_bands: {periods: [20], columns: [close]}
+    max_drawdown:    {periods: [12, 24, 48, 120, 240], columns: [close]}
+    # spenti: per accenderli scrivere true, oppure {periods: [...], columns: [...]}
+    atr: false              # 14, 28
+    macd: false             # 12, 26, 9
+    cci: false              # 14, 20
+    willr: false            # 14
+    stochastic: false       # 14
+    wma: false              # 10, 20
+    trima: false            # 10, 20
+    adx: false              # 14
+    aroon: false            # 14, 25
+    ad: false               # 1, 14

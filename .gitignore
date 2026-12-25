@@ -230,3 +230,7 @@ reports/*
 
 # le versioni sono fissate in requirements.txt
 uv.lock
+
+# i tuoi file di configurazione restano in locale
+config/*
+!config/mining.example.yaml

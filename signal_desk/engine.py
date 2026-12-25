@@ -4,6 +4,7 @@ Le decisioni del giro quotidiano (`evaluate`) e dei tasti (`act`).
 `store` è la tabella delle operazioni, `source` legge le candele: nei test si sostituiscono con versioni in memoria.
 """
 
+import json
 import logging
 import os
 from collections import Counter
@@ -28,6 +29,11 @@ def expiry(fill_time, target_h):
 
 # --- operazioni in corso ------------------------------------------------------------------------------------------
 
+def due(now, when):
+    """È arrivato il giorno di `when`? Conta il giorno e non l'ora, così il giro può essere anche prima delle 8."""
+    return day_start(now) >= day_start(when)
+
+
 def first_touch(source, p, column, level):
     """Apertura della prima candela 1h che ha toccato `level` da `checked_from` in poi, o None."""
     hours = source.candles(p['symbol'], '1h', p['checked_from'] // HOUR_MS * HOUR_MS)
@@ -37,16 +43,35 @@ def first_touch(source, p, column, level):
     return int(hit['open_time'].iloc[0]) if len(hit) else None
 
 
+def filled(p, source, now):
+    """Cosa cambia nella riga quando il limite di acquisto risulta eseguito."""
+    touch = first_touch(source, p, 'low', p['entry_price'])
+    when = now if touch is None else touch
+    return {'state': 'APERTA', 'entry_time': when, 'checked_from': now if touch is None else touch + HOUR_MS,
+            'expires_at': expiry(when, p['target_h'])}
+
+
+def is_ending(p, source, now):
+    """L'operazione si chiude stamattina? Vale anche per un limite eseguito ieri e già da vendere, o mai eseguito."""
+    if p['state'] == 'PROPOSTA':
+        return False
+    if p['state'] == 'IN_ATTESA':
+        if first_touch(source, p, 'low', p['entry_price']) is None:
+            return due(now, p['entry_deadline'])
+        p = {**p, **filled(p, source, now)}
+    return due(now, p['expires_at']) or first_touch(source, p, 'high', p['target_price']) is not None
+
+
 def review(p, source, now):
     """Il messaggio di oggi per un'operazione in corso."""
     if p['state'] == 'PROPOSTA':
         return messages.proposal(p, reminder=True)
     if p['state'] == 'IN_ATTESA':
         if first_touch(source, p, 'low', p['entry_price']) is not None:
-            return messages.entry_filled(p)
-        return messages.entry_expired(p) if now >= p['entry_deadline'] else messages.waiting(p)
+            return messages.entry_filled(p, is_ending(p, source, now))
+        return messages.entry_expired(p) if due(now, p['entry_deadline']) else messages.waiting(p)
     touched = first_touch(source, p, 'high', p['target_price']) is not None
-    if now >= p['expires_at']:
+    if due(now, p['expires_at']):
         return messages.expired(p, touched)
     return messages.target_hit(p) if touched else messages.open_position(p)
 
@@ -77,22 +102,22 @@ def best_signal(symbol, rules, source, now):
     """La regola attiva sull'ultima candela 1d con la migliore expectancy fuori campione, come riga da inserire."""
     tables, active = {}, []
     for rule in rules:
-        since = rule['data_first']
-        if since not in tables:
-            tables[since] = source.kpi(daily_candles(source, symbol, since, now))
-        if data.signal_of(rule['candidate'], tables[since])[-1]:
-            active.append(rule)
+        key = json.dumps([rule['data_first'], rule['kpi']], sort_keys=True)
+        if key not in tables:
+            tables[key] = source.kpi(daily_candles(source, symbol, rule['data_first'], now), rule['kpi'])
+        if data.signal_of(rule['candidate'], tables[key])[-1]:
+            active.append((rule, tables[key]))
     if not active:
         return None
-    rule = max(active, key=lambda r: r['walk_forward']['expectancy'])
-    kpi = tables[rule['data_first']]
+    rule, kpi = max(active, key=lambda a: a[0]['walk_forward']['expectancy'])
     bar_time = int(kpi['open_time'].iloc[-1])
-    entry, deadline = last_price(source, symbol, now), None
-    if rule['entry_mode'] == 'limit':
-        entry = float(kpi[rule['buy_price_anchor']].iloc[-1]) * (1.0 - rule['buy_drop_pct'])
+    mode, entry, deadline = 'market', last_price(source, symbol, now), None
+    limit = float(kpi[rule['buy_price_anchor']].iloc[-1]) * (1.0 - rule['buy_drop_pct'])
+    if rule['entry_mode'] == 'limit' and entry > limit:       # se il prezzo è già sotto il limite si compra a mercato
+        mode, entry = 'limit', limit
         deadline = run_time_ms(bar_time + DAY_MS * (1 + rule['buy_delay_bar']))
     return {'symbol': symbol, 'rule_id': rule['alpha_id'], 'bar_time': bar_time, 'state': 'PROPOSTA',
-            'entry_mode': rule['entry_mode'], 'entry_price': entry, 'entry_time': now, 'entry_deadline': deadline,
+            'entry_mode': mode, 'entry_price': entry, 'entry_time': now, 'entry_deadline': deadline,
             'target_price': entry * (1.0 + rule['sell_pct']), 'target_h': rule['target_h'],
             'expires_at': expiry(now, rule['target_h']), 'checked_from': now, 'fee': rule['fee']}
 
@@ -109,15 +134,18 @@ def evaluate(store, source, catalog, now):
     rules, notes = catalog
     notes = list(notes)
     current = store.active()
-    reviews = []
+    reviews, in_progress = [], Counter()
     for p in current:
+        in_progress[p['symbol']] += 1
         try:
             reviews.append(review(p, source, now))
+            if is_ending(p, source, now):             # stamattina si chiude: il suo posto è già libero
+                in_progress[p['symbol']] -= 1
         except Exception as e:
             log.exception('operazione %s', p['id'])
             notes.append(f"{messages.title(p)}: non riesco a controllarla ({type(e).__name__})")
 
-    limit, in_progress, proposals = max_per_symbol(), Counter(p['symbol'] for p in current), []
+    limit, proposals = max_per_symbol(), []
     for symbol in source.symbols():
         if symbol not in rules or store.has_signal(symbol, day_start(now) - DAY_MS):
             continue
@@ -172,10 +200,7 @@ def act(store, source, position_id, action, now):
     if action == 'comprato':
         changes['state'] = 'APERTA' if p['entry_mode'] == 'market' else 'IN_ATTESA'
     elif action == 'eseguito':
-        touch = first_touch(source, p, 'low', p['entry_price'])
-        filled = now if touch is None else touch
-        changes.update(entry_time=filled, checked_from=now if touch is None else touch + HOUR_MS,
-                       expires_at=expiry(filled, p['target_h']))
+        changes.update(filled(p, source, now))
     elif action in ('attendi', 'aperta'):
         changes['checked_from'] = (now // HOUR_MS + 1) * HOUR_MS     # dall'ora dopo: questa ha già toccato
     elif action == 'target':
@@ -187,4 +212,7 @@ def act(store, source, position_id, action, now):
         except ValueError as e:                      # la chiusura è un fatto: si registra anche senza prezzo
             log.warning('operazione %s chiusa senza prezzo: %s', position_id, e)
     store.update(position_id, before, **changes)
-    return messages.outcome(store.get(position_id))
+    p = store.get(position_id)
+    if action == 'eseguito' and p['state'] == 'APERTA' and is_ending(p, source, now):
+        return review(p, source, now)                # comprata ieri e già da vendere: si passa subito alla chiusura
+    return messages.outcome(p)

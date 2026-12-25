@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
+      - ./config:/app/config:ro
       - ./rules:/app/rules
       - ./reports:/app/reports
     networks:

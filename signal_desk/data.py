@@ -73,10 +73,71 @@ def list_symbols():
     return [r['symbol'] for r in rows]
 
 
-def build_kpi(candles):
-    """KPI Table dall'intera storia: gli indicatori sono causali."""
-    from forgedge import build_features, candle_features
-    return candle_features(build_features(candles, timestamp_col='open_time'))
+def resolve_kpi(kpi=None):
+    """
+    Configurazione completa della KPI Table a partire da quella, anche parziale, dell'utente:
+
+        indicators:       {rsi: {periods: [7, 14]}, aroon: true, min: false}   il resto resta come in forgedge
+        candle_features:  true | false                                         geometria della candela
+        lags:             [{columns: [close_rsi_14], periods: [1, 2]}]         valori dei giorni prima
+
+    Si salva nel manifest: il servizio deve calcolare le stesse colonne su cui le regole sono state estratte.
+    Solleva ValueError su nomi e valori non validi, che forgedge altrimenti salterebbe in silenzio.
+    """
+    from forgedge.kpi_builder import DEFAULT_CONFIG
+    kpi = dict(kpi or {})
+    user, candle, lags = kpi.pop('indicators', None) or {}, kpi.pop('candle_features', True), kpi.pop('lags', None) or []
+    if kpi:
+        raise ValueError(f"kpi: chiavi sconosciute: {', '.join(map(str, kpi))}")
+    unknown = set(user) - set(DEFAULT_CONFIG)
+    if unknown:
+        raise ValueError(f"kpi.indicators: sconosciuti {', '.join(sorted(map(str, unknown)))}. "
+                         f"Disponibili: {', '.join(DEFAULT_CONFIG)}")
+    if not isinstance(candle, bool):
+        raise ValueError("kpi.candle_features deve essere true o false")
+
+    def periods_of(where, values):
+        if not isinstance(values, list) or not values or not all(type(v) is int and v > 0 for v in values):
+            raise ValueError(f"{where}: periods deve essere una lista di interi positivi")
+        return values
+
+    indicators = {}
+    for name, default in DEFAULT_CONFIG.items():
+        choice, params = user.get(name, default['enabled']), {k: list(v) for k, v in default['params'].items()}
+        if isinstance(choice, dict):
+            extra = set(choice) - {'periods', 'columns'}
+            if extra:
+                raise ValueError(f"kpi.indicators.{name}: chiavi sconosciute: {', '.join(map(str, extra))}")
+            if 'periods' in choice:
+                params['periods'] = periods_of(f'kpi.indicators.{name}', choice['periods'])
+            if 'columns' in choice:
+                params['columns'] = choice['columns']
+            if not isinstance(params['columns'], list) or not params['columns'] \
+                    or not set(params['columns']) <= set(CANDLE_COLUMNS[1:]):
+                raise ValueError(f"kpi.indicators.{name}: columns fra {', '.join(CANDLE_COLUMNS[1:])}")
+        elif not isinstance(choice, bool):
+            raise ValueError(f"kpi.indicators.{name}: true, false oppure periods e columns")
+        indicators[name] = {'enabled': choice is not False, 'params': params}
+    for lag in lags:
+        if not isinstance(lag, dict) or set(lag) != {'columns', 'periods'} or not isinstance(lag['columns'], list):
+            raise ValueError("kpi.lags: ogni voce vuole columns e periods")
+        periods_of('kpi.lags', lag['periods'])
+    return {'indicators': indicators, 'candle_features': candle, 'lags': lags}
+
+
+def build_kpi(candles, kpi=None):
+    """KPI Table dall'intera storia: gli indicatori sono causali. `kpi` è una configurazione di resolve_kpi."""
+    from forgedge import build_features, candle_features, lag_features
+    kpi = kpi or resolve_kpi()
+    table = build_features(candles, config=kpi['indicators'], timestamp_col='open_time')
+    if kpi['candle_features']:
+        table = candle_features(table)
+    for lag in kpi['lags']:
+        missing = [c for c in lag['columns'] if c not in table]
+        if missing:
+            raise ValueError(f"kpi.lags: colonne inesistenti: {', '.join(missing)}")
+        table = lag_features(table, *lag['columns'], periods=lag['periods'])
+    return table
 
 
 def signal_of(candidate, kpi):
