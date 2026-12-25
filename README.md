@@ -41,6 +41,13 @@ uscita. Il bot non deve avere un webhook: nessun flusso n8n attivo con un *Teleg
 docker compose exec signal_desk python -m scripts.mine_rules
 ```
 
+Senza Docker, per esempio da un altro computer, `uv` non legge `.env` da solo e va indicato:
+
+```bash
+uv run --env-file .env python -m scripts.mine_rules      # dal database: DB_HOST deve essere raggiungibile da qui
+uv run python -m scripts.mine_rules --csv candle.csv.gz  # da un export delle candele: .env non serve
+```
+
 - `reports/<run>/<simbolo>/rules.csv`: per ogni regola il walk-forward di forge, il backtest (`bt_`), il replay "come si
   opera" sugli stessi segnali (`op_`) e con una operazione alla volta (`one_`), prima (`is_`) e dopo (`ho_`) l'inizio
   dell'holdout.
