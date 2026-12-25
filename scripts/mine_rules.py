@@ -68,7 +68,8 @@ if ROOT not in sys.path:
 
 from scripts import mining_config, replay
 from signal_desk.clock import local
-from signal_desk.data import build_kpi, list_symbols, normalize, read_candles, signal_of
+from signal_desk.data import (build_kpi, candle_symbols, list_symbols, normalize, read_candles, signal_of,
+                              table_name)
 
 DATE_FORMATS = ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S')
 TIMEFRAME_MS = {'m': 60_000, 'h': 3_600_000, 'd': 86_400_000, 'w': 7 * 86_400_000}
@@ -397,6 +398,8 @@ def build_parser():
                                     "(si combina solo con --dry-run). Esempio: config/mining.example.yaml")
     p.add_argument('--symbol', action='append', default=[], help="si può ripetere; senza: tutti")
     p.add_argument('--holdout-start', default='2026-01-01', help="la discovery vede solo le barre precedenti")
+    p.add_argument('--candle-table', help="tabella delle candele, anche schema.tabella (predefinita: CANDLE_TABLE in .env)")
+    p.add_argument('--symbol-table', help="tabella dei simboli (predefinita: SYMBOL_TABLE in .env)")
     p.add_argument('--csv', help="legge le candele da un CSV invece che dal database")
     p.add_argument('--preset', default='balanced', choices=['sniper', 'balanced', 'sweep', 'burst'])
     p.add_argument('--min-tpm', type=float, default=1.0,
@@ -426,6 +429,26 @@ def build_parser():
     return p
 
 
+def choose_source(args):
+    """Tabelle o CSV: le tabelle indicate qui prevalgono su quelle di .env. Solleva ValueError se sono ambigue."""
+    if args.csv:
+        if args.candle_table or args.symbol_table:
+            raise ValueError("indica le tabelle oppure csv, non entrambi")
+        return
+    for variable, table in (('CANDLE_TABLE', args.candle_table), ('SYMBOL_TABLE', args.symbol_table)):
+        if table:
+            os.environ[variable] = table
+            table_name(variable, table)
+
+
+def all_symbols(args):
+    if args.csv:
+        import pandas as pd
+        df = pd.read_csv(args.csv, sep=None, engine='python', usecols=['symbol', 'timeframe'])
+        return sorted(df[df['timeframe'] == '1d']['symbol'].unique())
+    return list_symbols() if os.environ.get('SYMBOL_TABLE') or not args.candle_table else candle_symbols()
+
+
 def killed_reason(number):
     """Perché un processo è morto senza poter scrivere un errore, dal numero del segnale."""
     name = signal.Signals(number).name
@@ -452,15 +475,9 @@ def main(argv=None):
     args = mining_config.parse(build_parser(), argv)
     try:
         cut = parse_utc(args.holdout_start)
-        symbols = args.symbol
-        if not symbols:
-            if args.csv:
-                import pandas as pd
-                df = pd.read_csv(args.csv, sep=None, engine='python', usecols=['symbol', 'timeframe'])
-                symbols = sorted(df[df['timeframe'] == '1d']['symbol'].unique())
-            else:
-                symbols = list_symbols()
-    except ValueError as e:
+        choose_source(args)
+        symbols = args.symbol or all_symbols(args)
+    except Exception as e:                           # parametri, file o database
         print(f"Errore: {e}", file=sys.stderr)
         return 1
     if not symbols:

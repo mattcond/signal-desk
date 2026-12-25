@@ -5,8 +5,11 @@
 # Questi sono i valori predefiniti: si può cancellare tutto ciò che non si cambia. Una chiave sbagliata è un errore.
 
 # --- Dati -------------------------------------------------------------------------------------------------------
+# Candele da una tabella del database (utente, password e server restano in .env) oppure da un CSV, non entrambi.
+candle_table:               # tabella o schema.tabella; vuoto: CANDLE_TABLE di .env
+symbol_table:               # tabella dei simboli; vuoto: SYMBOL_TABLE di .env, o i simboli che hanno candele
+csv:                        # file di candele, solo se non si usa il database
 symbols:                    # lista, es. [DOGEUSDC, SUIUSDC]; vuoto: tutti
-csv:                        # file di candele; vuoto: database
 holdout_start: 2026-01-01   # forge vede solo le candele precedenti
 min_train_bars: 700         # candele 1d minime prima dell'holdout
 min_holdout_bars: 180       # e dopo

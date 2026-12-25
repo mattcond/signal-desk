@@ -21,7 +21,8 @@ def connect():
     import pymysql
     missing = [v for v in ('DB_HOST', 'DB_USER', 'DB_NAME') if not os.environ.get(v)]
     if missing:
-        raise ValueError(f"variabili d'ambiente mancanti: {', '.join(missing)} (vedi .env.example)")
+        raise ValueError(f"variabili d'ambiente mancanti: {', '.join(missing)} (vedi .env.example). "
+                         "Con uv: uv run --env-file .env python -m ...")
     return pymysql.connect(host=os.environ['DB_HOST'], port=int(os.environ.get('DB_PORT') or 3306),
                            user=os.environ['DB_USER'], password=os.environ.get('DB_PASSWORD', ''),
                            database=os.environ['DB_NAME'], cursorclass=pymysql.cursors.DictCursor, autocommit=True)
@@ -66,6 +67,13 @@ def read_candles(symbol, timeframe, since=0):
                  "WHERE symbol = %s AND timeframe = %s AND open_time >= %s AND close_time < %s ORDER BY open_time",
                  (symbol, timeframe, since, now_ms()))
     return normalize(pd.DataFrame(rows))
+
+
+def candle_symbols():
+    """I simboli che hanno candele 1d, quando non c'è una tabella dei simboli."""
+    rows = query(f"SELECT DISTINCT symbol FROM {table_name('CANDLE_TABLE', 'candle')} "
+                 "WHERE timeframe = %s ORDER BY symbol", ('1d',))
+    return [r['symbol'] for r in rows]
 
 
 def list_symbols():
