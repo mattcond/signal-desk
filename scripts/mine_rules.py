@@ -201,16 +201,8 @@ def read_candles_csv(path, symbol, timeframe):
 # ---------------------------------------------------------------------------------------------------------------
 
 def run_forge(train, symbol, args):
-    from unittest import mock
-
     from forgedge import forge, forge_preset
-    from forgedge.composition import grade_guided_compose
-
-    # forgedge elenca in memoria tutte le coppie di eventi: quelli di grado D sono quasi tutti, da soli portano il picco
-    # a diversi GB, e ne nascono al massimo 200 combinazioni. Qui si combinano solo gli altri; da soli restano valutati.
-    def compose_without_d(candidates, contracts, *rest, **kwargs):
-        useful = [c for c in contracts if c.alpha_score is not None and c.alpha_score.grade != 'D']
-        return grade_guided_compose(candidates, useful, *rest, **kwargs)
+    from forgedge.composition import GradePairingConfig
 
     overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode}
     if args.tpm_mode == 'ranged':
@@ -222,10 +214,10 @@ def run_forge(train, symbol, args):
         floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
-    with mock.patch.object(sys.modules['forgedge.forge'], 'grade_guided_compose', compose_without_d):
-        return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
-                     alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
-                     n_jobs=args.n_jobs, progress=True, run_registry=False)
+    return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
+                 alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
+                 grade_pairing_config=GradePairingConfig(max_components=args.max_components),
+                 n_jobs=args.n_jobs, progress=True, run_registry=False)
 
 
 def candidates_of(result, kpi_train):
@@ -392,6 +384,8 @@ def build_parser():
     p.add_argument('--tpm-mode', default='floor', choices=['floor', 'ranged'])
     p.add_argument('--tpm-tolerance', type=float, default=2.0, help="semi-ampiezza della banda con ranged")
     p.add_argument('--grades', default='A,B', help="gradi Alpha ammessi al backtest; all per tutti")
+    p.add_argument('--max-components', type=int, default=2, choices=[2, 3],
+                   help="condizioni per regola: 2 solo coppie, 3 anche triple")
     p.add_argument('--min-oos-trades', type=int, default=MIN_OOS_TRADES)
     p.add_argument('--min-holdout-trades', type=int, default=MIN_HOLDOUT_TRADES,
                    help="operazioni minime nell'holdout per entrare nel catalogo")
