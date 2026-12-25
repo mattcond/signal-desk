@@ -9,6 +9,7 @@ from signal_desk.clock import now_ms
 from signal_desk.store import Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+logging.getLogger('forgedge').setLevel(logging.WARNING)      # una decina di righe a ogni calcolo degli indicatori
 
 
 def create_app(make_store=Store, source=engine.Source, load_catalog=catalog.load, clock=now_ms):

@@ -39,10 +39,10 @@ def proposal(p, reminder=False, over_limit=None):
                    f"Scadenza: {when(p['expires_at'])}", p['id'], (done, 'comprato'), ('❌ Scarto', 'scarto'))
 
 
-def entry_filled(p):
-    return message(f"📥 <b>{title(p)}</b>\nIl limite di acquisto a {price(p['entry_price'])} dovrebbe essere eseguito.\n"
-                   f"Se è così, metti il limite di vendita a {price(p['target_price'])}",
-                   p['id'], ('✅ Sì, comprata', 'eseguito'), ('Non ancora', 'attendi'))
+def entry_filled(p, ending):
+    follow = '' if ending else f"\nSe è così, metti il limite di vendita a {price(p['target_price'])}"
+    return message(f"📥 <b>{title(p)}</b>\nIl limite di acquisto a {price(p['entry_price'])} dovrebbe essere eseguito"
+                   + follow, p['id'], ('✅ Sì, comprata', 'eseguito'), ('Non ancora', 'attendi'))
 
 
 def entry_expired(p):
