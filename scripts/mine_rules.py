@@ -222,7 +222,7 @@ def run_forge(train, symbol, args):
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
     return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
                  alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
-                 grade_pairing_config=GradePairingConfig(max_components=args.max_components),
+                 grade_pairing_config=GradePairingConfig(max_components=args.max_components, **args.composition),
                  n_jobs=args.n_jobs, progress=True, run_registry=False)
 
 

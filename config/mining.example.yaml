@@ -30,6 +30,18 @@ forge:
   # min_profit_factor: 1.5
   # min_win_rate: 0.5
 
+# Composizione: dopo il voto (A-D) agli eventi singoli, quali gradi si combinano fra loro e quante coppie si provano.
+composition:
+  adjacency:                      # grado: [gradi con cui si combina]; vale nei due sensi, e per stare con sé stesso
+    A: [A, B]                     # un grado deve comparire nella propria riga
+    B: [B, C]
+    C: [C, D]
+  exhaustive_grades: [A, B]       # le combinazioni fra soli questi gradi si provano tutte...
+  exhaustive_safety_cap: 20000    # ...fino a questo numero per gruppo
+  per_stratum_pair_cap: 100       # coppie provate per ogni altro gruppo (B+C, C+C, C+D)
+  per_stratum_triple_cap: 50      # e triple, solo con max_components: 3
+  max_constituent_jaccard:        # 0-1: scarta le coppie di eventi che scattano già insieme più di così; vuoto: nessuno
+
 # --- Scelta delle regole ----------------------------------------------------------------------------------------
 min_oos_trades: 20          # trade minimi nel walk-forward
 overlap_threshold: 0.7      # sopra questa sovrapposizione due regole sono duplicate

@@ -9,6 +9,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
+from forgedge.composition import GradePairingConfig
+
 from scripts import mine_rules, mining_config
 from signal_desk import data
 from signal_desk.clock import DAY_MS
@@ -35,11 +37,14 @@ class ConfigFile(unittest.TestCase):
 
     def test_l_esempio_corrisponde_ai_valori_predefiniti(self):
         example, default = vars(parse('--config', EXAMPLE)), vars(parse())
+        composition = example.pop('composition')
+        self.assertEqual(default.pop('composition'), {})
         self.assertEqual({**example, 'config': None}, default)
+        self.assertEqual(GradePairingConfig(**composition), GradePairingConfig())
 
     def test_l_esempio_elenca_tutte_le_opzioni(self):
         known = {a.dest for a in mine_rules.build_parser()._actions} - mining_config.INTERNAL
-        self.assertEqual(set(mining_config.read(EXAMPLE)), known | {'symbols', 'kpi', 'forge'})
+        self.assertEqual(set(mining_config.read(EXAMPLE)), known | {'symbols', 'kpi', 'forge', 'composition'})
 
     def test_valori_dal_file(self):
         args = self.config('symbols: [AAA]\nmin_tpm: 4\ntpm_mode: ranged\ngrades: [A, B, C]\nallow_gaps: true\n'
@@ -55,6 +60,16 @@ class ConfigFile(unittest.TestCase):
     def test_il_processo_di_un_simbolo_tiene_il_suo(self):
         args = self.config('symbols: [AAA, BBB]\nrun_id: x', '--run-id', 'y', '--worker', '--symbol', 'BBB')
         self.assertEqual((args.symbol, args.run_id), (['BBB'], 'y'))
+
+    def test_composizione(self):
+        args = self.config('composition: {adjacency: {A: [A], B: [A, B]}, exhaustive_grades: [A], '
+                           'per_stratum_pair_cap: 0}')
+        self.assertEqual(args.composition, {'adjacency': {'A': ('A',), 'B': ('A', 'B')},
+                                            'exhaustive_grades': frozenset('A'), 'per_stratum_pair_cap': 0})
+        for text, expected in (('{adjacency: {A: [E]}}', 'fra A, B, C, D'), ('{adjacency: {X: [A]}}', 'fra A, B, C, D'),
+                               ('{per_stratum_pair_cap: -1}', 'intero da 0'), ('{max_components: 3}', 'usa max_components'),
+                               ('{max_constituent_jaccard: 2}', 'fra 0 e 1')):
+            self.assertIn(expected, self.error(f'composition: {text}'))
 
     def test_errori_chiari(self):
         for text, expected in (('min_tmp: 3', 'chiave sconosciuta: min_tmp'), ('preset: forte', "'forte' non valido"),
