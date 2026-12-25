@@ -10,8 +10,9 @@ Report nel terminale delle regole di un'estrazione (scripts.mine_rules), dai fil
 Rendimenti medi per operazione, al netto delle fee, con acquisto all'ora in cui operi e una operazione alla volta.
 "train" è il periodo su cui la regola è stata scelta, "holdout" quello successivo.
 
-Solidità, l'ordine predefinito: in ciascuno dei due periodi si toglie al rendimento medio il suo errore standard, e si
-prende il peggiore dei due. È alta solo se la regola ha reso in entrambi, in modo regolare e su abbastanza operazioni.
+Solidità: il rendimento medio meno il suo errore standard. È alta solo se la regola ha reso in modo regolare e su
+abbastanza operazioni. `solid` la calcola sul train; `solid-ho`, l'ordine predefinito, anche sull'holdout, e tiene il
+risultato peggiore fra i due.
 """
 
 import argparse
@@ -24,8 +25,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_TRADES = 5       # sotto, in un periodo, la solidità non si calcola
-SORTS = {'solid': 'solid', 'wf': 'wf_exp', 'train': 'is_one_exp', 'holdout': 'ho_one_exp', 'trades': 'ho_one_n'}
-COLUMNS = (('regola', 7, '<'), ('acquisto', 8, '<'), ('target', 7, '>'), ('giorni', 6, '>'), ('solidità', 9, '>'),
+SORTS = {'solid-ho': 'solid_ho', 'solid': 'solid', 'wf': 'wf_exp', 'train': 'is_one_exp', 'holdout': 'ho_one_exp', 'trades': 'ho_one_n'}
+COLUMNS = (('regola', 7, '<'), ('acquisto', 8, '<'), ('target', 7, '>'), ('giorni', 6, '>'), ('solid', 8, '>'),
+           ('solid-ho', 8, '>'),
            ('walk-fwd', 9, '>'),
            ('train', 8, '>'), ('op.', 5, '>'), ('holdout', 8, '>'), ('op.', 5, '>'), ('vinte', 6, '>'),
            ('peggiore', 9, '>'))
@@ -65,10 +67,10 @@ def enabled_rules(rules_dir, run_id, symbol):
         return {r['alpha_id'] for r in yaml.safe_load(f)['rules'] if r.get('enabled') is True}
 
 
-def solidity(trades):
-    """Il peggiore fra train e holdout di (rendimento medio - errore standard); None con troppe poche operazioni."""
+def solidity(trades, periods):
+    """Il peggiore fra i `periods` di (rendimento medio - errore standard); None se in uno le operazioni sono poche."""
     worst = []
-    for period in ('is', 'ho'):
+    for period in periods:
         nets = [t['net'] for t in trades if t['period'] == period]
         if len(nets) < MIN_TRADES:
             return None
@@ -97,7 +99,8 @@ def load(run_id, reports_dir, rules_dir):
                 trades.setdefault(t['alpha_id'], []).append(t)
             rules = read_csv(os.path.join(folder, 'rules.csv'))
             for r in rules:
-                r['solid'] = solidity(trades.get(r['alpha_id'], []))
+                own = trades.get(r['alpha_id'], [])
+                r['solid'], r['solid_ho'] = solidity(own, ['is']), solidity(own, ['is', 'ho'])
             out[symbol] = {'run': run, 'rules': rules, 'trades': trades,
                            'limits': read_csv(os.path.join(folder, 'limits.csv')),
                            'enabled': enabled_rules(rules_dir, run_id, symbol)}
@@ -192,7 +195,8 @@ def rules_text(symbol, d, args, style):
     for r in shown:
         mark = '●' if r['alpha_id'] in d['enabled'] else ' ' if in_catalog(r) else '✗'
         cells = [f"{short_id(r['alpha_id']):<7}", f"{'mercato' if r['entry_mode'] == 'market' else 'limite':<8}",
-                 f"{r['sell_pct']:.1%}".rjust(7), count(r['target_h'] + 1).rjust(6), style.signed(r['solid'], 9), style.signed(r['wf_exp'], 9),
+                 f"{r['sell_pct']:.1%}".rjust(7), count(r['target_h'] + 1).rjust(6), style.signed(r['solid'], 8), style.signed(r['solid_ho'], 8),
+                 style.signed(r['wf_exp'], 9),
                  style.signed(r['is_one_exp'], 8), count(r['is_one_n']).rjust(5), style.signed(r['ho_one_exp'], 8),
                  count(r['ho_one_n']).rjust(5),
                  ('-' if r['ho_one_win'] is None else f"{r['ho_one_win']:.0%}").rjust(6),
@@ -212,12 +216,13 @@ def years_table(rules, d, args, style):
         return ['  (manca trades.csv: rilancia l\'estrazione per avere i rendimenti per anno)']
     split = d['run']['holdout_start'][:4]
     years = sorted({y for r in rules for y in by_year(d['trades'].get(r['alpha_id'], []))})
-    lines = [style.dim(f"  {'regola':<7} {'solidità':>9} " + ' '.join(f"{y + ('*' if y >= split else ''):>12}" for y in years))]
+    lines = [style.dim(f"  {'regola':<7} {'solid':>8} {'solid-ho':>8} " + ' '.join(f"{y + ('*' if y >= split else ''):>12}" for y in years))]
     for r in rules:
         values = by_year(d['trades'].get(r['alpha_id'], []))
         cells = [style.signed(mean(values.get(y, [])), 7) + f"{f'({len(values.get(y, []))})':>5}" for y in years]
         mark = '●' if r['alpha_id'] in d['enabled'] else ' ' if in_catalog(r) else '✗'
-        lines += [f"{mark} {short_id(r['alpha_id']):<7} {style.signed(r['solid'], 9)} " + ' '.join(cells),
+        lines += [f"{mark} {short_id(r['alpha_id']):<7} {style.signed(r['solid'], 8)} {style.signed(r['solid_ho'], 8)} "
+                  + ' '.join(cells),
                   '  ' + style.dim(clip(r['expression'], args.width - 2))]
     return lines
 
@@ -234,7 +239,8 @@ def detail_text(symbol, r, d, style):
              *(('quando  ' if i == 0 else '     e  ') + c for i, c in enumerate(r['expression'].split(' AND '))),
              f"compra  {entry}",
              f"vende   a {r['sell_pct']:+.1%}, o dopo {count(r['target_h'] + 1)} giorni al massimo", '',
-             f"walk-forward: {count(r['wf_n'])} trade, {style.signed(r['wf_exp'])} in media · solidità {style.signed(r['solid'])}", '',
+             f"walk-forward: {count(r['wf_n'])} trade, {style.signed(r['wf_exp'])} in media · solid {style.signed(r['solid'])} · "
+             f"solid-ho {style.signed(r['solid_ho'])}", '',
              style.bold(f"{'':<34}{'op.':>6}{'vinte':>8}{'media':>9}{'peggiore':>10}")]
     for period, name in (('is', 'train'), ('ho', 'holdout')):
         lines.append(f"{name + ', backtest di forge':<34}{count(r[period + '_bt_n']):>6}{'':>8}"
@@ -264,7 +270,8 @@ def build_parser():
     p.add_argument('--rule', help="dettaglio di una regola: id intero o ultime cifre")
     p.add_argument('--all', action='store_true', help="anche le regole scartate dal filtro sull'holdout (✗)")
     p.add_argument('--years', action='store_true', help="rendimento medio e operazioni anno per anno")
-    p.add_argument('--sort', default='solid', choices=list(SORTS), help="ordine (predefinito: solidità)")
+    p.add_argument('--sort', default='solid-ho', choices=list(SORTS),
+                   help="ordine: solid guarda solo il train, solid-ho (predefinito) anche l'holdout")
     p.add_argument('--top', type=int, default=10, help="regole per simbolo; 0 per tutte")
     p.add_argument('--width', type=int, default=0, help="larghezza delle righe (predefinita: il terminale)")
     p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))
@@ -298,7 +305,7 @@ def main(argv=None):
             return 1
         print('\n'.join(detail_text(s, r, d, style) for s, r, d in found))
         return 0
-    if args.sort == 'solid' and not any(d['trades'] for d in data.values()):
+    if args.sort.startswith('solid') and not any(d['trades'] for d in data.values()):
         args.sort = 'wf'
         print("Nota: senza trades.csv la solidità non si calcola, ordino per walk-forward. Rilancia l'estrazione.\n")
     print(summary_text(args.run_id, data, style))

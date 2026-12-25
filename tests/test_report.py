@@ -62,14 +62,15 @@ class ReportTest(unittest.TestCase):
         def trades(period, *nets):
             return [{'period': period, 'net': n} for n in nets]
         steady = trades('is', *[0.02] * 6)
-        self.assertAlmostEqual(report.solidity(steady + trades('ho', *[0.01] * 5)), 0.01)
-        self.assertAlmostEqual(report.solidity(steady + trades('ho', 0.05, 0.05, 0.05, 0.05, -0.15)), 0.01 - 0.04)
-        self.assertIsNone(report.solidity(steady + trades('ho', *[0.5] * 4)))
+        self.assertAlmostEqual(report.solidity(steady + trades('ho', *[0.01] * 5), ['is', 'ho']), 0.01)
+        self.assertAlmostEqual(report.solidity(steady + trades('ho', 0.05, 0.05, 0.05, 0.05, -0.15), ['is', 'ho']), 0.01 - 0.04)
+        self.assertIsNone(report.solidity(steady + trades('ho', *[0.5] * 4), ['is', 'ho']))
+        self.assertAlmostEqual(report.solidity(steady + trades('ho', *[-0.5] * 4), ['is']), 0.02)
 
     def test_per_anno(self):
         text = self.run_report('x', '--years')[1]
-        self.assertRegex(text, r'regola +solidità +2024 +2025 +2026\*')
-        self.assertRegex(text, r'● 102 +\+\d\.\d\d% +\+2.20%  \(5\) +\+2.20%  \(5\) +\+2.20%  \(5\)')
+        self.assertRegex(text, r'regola +solid +solid-ho +2024 +2025 +2026\*')
+        self.assertRegex(text, r'● 102 +\+\d\.\d\d% +\+\d\.\d\d% +\+2.20%  \(5\) +\+2.20%  \(5\) +\+2.20%  \(5\)')
         self.assertRegex(self.run_report('x', '--rule', '101')[1], r'2026 \(holdout\) +5 +80% +\+1.40% +-1.00% +\+7.00%')
 
     def test_senza_operazioni_si_ordina_per_walk_forward(self):
@@ -92,6 +93,12 @@ class ReportTest(unittest.TestCase):
         self.assertLess(text.index('  101'), text.index('● 102'))
         self.assertIn('✗ 103', text)
         self.assertIn('altre 2: --top 0', self.run_report('x', '--all', '--top', '1')[1])
+
+    def test_solid_ignora_l_holdout(self):
+        by_train = self.run_report('x', '--all', '--sort', 'solid')[1]
+        self.assertLess(by_train.index('✗ 103'), by_train.index('● 102'))
+        both = self.run_report('x', '--all')[1]              # senza operazioni nell'holdout va in fondo
+        self.assertLess(both.index('  101'), both.index('✗ 103'))
 
     def test_dettaglio(self):
         text = self.run_report('x', '--rule', '101')[1]
