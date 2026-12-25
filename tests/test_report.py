@@ -1,0 +1,84 @@
+"""scripts/report.py su un'estrazione scritta a mano."""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+
+from scripts import report
+
+HEAD = ('alpha_id,exported,verdict,expression,entry_mode,sell_pct,target_h,wf_n,wf_exp,is_bt_n,is_bt_exp,is_one_n,'
+        'is_one_exp,ho_bt_n,ho_bt_exp,ho_one_n,ho_one_win,ho_one_exp,ho_one_worst')
+RULES = ['ALPHA-AAA-1D-1-101,True,PARTIAL-EDGE,a > 1 AND b < 2,market,0.05,2,30,0.01,40,0.02,35,0.015,12,0.01,11,0.6,0.02,-0.08',
+         'ALPHA-AAA-1D-1-102,True,PARTIAL-EDGE,c > 3,limit,0.03,0,25,0.03,40,0.02,35,0.01,12,0.01,12,0.5,0.01,-0.05',
+         'ALPHA-AAA-1D-1-103,False,PARTIAL-EDGE,d > 4,market,0.05,2,30,0.02,40,0.02,35,0.02,0,,0,,,']
+LIMITS = ['alpha_id,period,limit,n,win,exp,worst', 'ALPHA-AAA-1D-1-101,ho,1,11,0.6,0.02,-0.08',
+          'ALPHA-AAA-1D-1-101,ho,nessuno,14,0.5,0.01,-0.09']
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        run = {'created_at': '2026-01-01 08:00:00 UTC', 'forgedge': '0.4.1', 'holdout_start': '2026-01-01 00:00:00',
+               'data_first': '2022-01-01 00:00:00', 'counts': {'candidates': 1000}, 'params': {}}
+        self.write('reports/x/AAA/run.json', json.dumps(run))
+        self.write('reports/x/AAA/rules.csv', '\n'.join([HEAD, *RULES]))
+        self.write('reports/x/AAA/limits.csv', '\n'.join(LIMITS))
+        self.write('rules/x/AAA/manifest.yaml',
+                   'rules:\n- {alpha_id: ALPHA-AAA-1D-1-102, enabled: true}\n- {alpha_id: ALPHA-AAA-1D-1-101, enabled: false}\n')
+        self.write('reports/x/BBB/run.json', json.dumps(run))
+        self.write('reports/x/BBB/rules.csv', '\n')           # nessuna regola trovata
+        self.write('reports/x/CCC/summary.csv', '')            # estrazione interrotta
+
+    def write(self, path, text):
+        path = os.path.join(self.root, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def run_report(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = report.main([*argv, '--reports-dir', os.path.join(self.root, 'reports'),
+                                '--rules-dir', os.path.join(self.root, 'rules')])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_elenco(self):
+        code, text = self.run_report()
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r'x +2026-01-01 08:00 +2 +3 +2 +1\n')
+
+    def test_catalogo_in_ordine_di_walk_forward(self):
+        code, text = self.run_report('x')
+        self.assertEqual(code, 0)
+        self.assertLess(text.index('● 102'), text.index('  101'))
+        self.assertNotIn('103', text)
+        self.assertIn('BBB: 0 regole nel catalogo', text)
+        self.assertNotIn('\033', text)
+
+    def test_tutte_top_e_ordine(self):
+        text = self.run_report('x', '--all', '--sort', 'holdout')[1]
+        self.assertLess(text.index('  101'), text.index('● 102'))
+        self.assertIn('✗ 103', text)
+        self.assertIn('altre 2: --top 0', self.run_report('x', '--all', '--top', '1')[1])
+
+    def test_dettaglio(self):
+        text = self.run_report('x', '--rule', '101')[1]
+        for expected in ('nel catalogo, non attiva', 'quando  a > 1\n     e  b < 2', 'dopo 3 giorni',
+                         'holdout, 1 alla volta', 'holdout, senza limite'):
+            self.assertIn(expected, text)
+
+    def test_errori(self):
+        for argv, expected in ((['y'], 'Disponibili: x'), (['x', '--symbol', 'ZZZ'], 'Ci sono: AAA, BBB'),
+                               (['x', '--rule', '999'], "nessuna regola '999'")):
+            code, text = self.run_report(*argv)
+            self.assertEqual(code, 1)
+            self.assertIn(expected, text)
+
+
+if __name__ == '__main__':
+    unittest.main()
