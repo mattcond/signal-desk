@@ -14,6 +14,11 @@ HEAD = ('alpha_id,exported,verdict,expression,entry_mode,sell_pct,target_h,wf_n,
 RULES = ['ALPHA-AAA-1D-1-101,True,PARTIAL-EDGE,a > 1 AND b < 2,market,0.05,2,30,0.01,40,0.02,35,0.015,12,0.01,11,0.6,0.02,-0.08',
          'ALPHA-AAA-1D-1-102,True,PARTIAL-EDGE,c > 3,limit,0.03,0,25,0.03,40,0.02,35,0.01,12,0.01,12,0.5,0.01,-0.05',
          'ALPHA-AAA-1D-1-103,False,PARTIAL-EDGE,d > 4,market,0.05,2,30,0.02,40,0.02,35,0.02,0,,0,,,']
+TRADES = ['alpha_id,period,date,closed,entry,exit,net,target_hit',
+          *(f'ALPHA-AAA-1D-1-{i},{p},{d}-0{m}-01,{d}-0{m}-02,1,1,{net},False'
+            for i, up in ((101, 0.02), (102, 0.03), (103, 0.09))
+            for p, d in (('is', 2024), ('is', 2025), ('ho', 2026)) if (i, p) != (103, 'ho')
+            for m, net in enumerate((up, up, up, up, -0.01), 1))]
 LIMITS = ['alpha_id,period,limit,n,win,exp,worst', 'ALPHA-AAA-1D-1-101,ho,1,11,0.6,0.02,-0.08',
           'ALPHA-AAA-1D-1-101,ho,nessuno,14,0.5,0.01,-0.09']
 
@@ -28,6 +33,7 @@ class ReportTest(unittest.TestCase):
         self.write('reports/x/AAA/run.json', json.dumps(run))
         self.write('reports/x/AAA/rules.csv', '\n'.join([HEAD, *RULES]))
         self.write('reports/x/AAA/limits.csv', '\n'.join(LIMITS))
+        self.write('reports/x/AAA/trades.csv', '\n'.join(TRADES))
         self.write('rules/x/AAA/manifest.yaml',
                    'rules:\n- {alpha_id: ALPHA-AAA-1D-1-102, enabled: true}\n- {alpha_id: ALPHA-AAA-1D-1-101, enabled: false}\n')
         self.write('reports/x/BBB/run.json', json.dumps(run))
@@ -52,7 +58,28 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertRegex(text, r'x +2026-01-01 08:00 +2 +3 +2 +1\n')
 
-    def test_catalogo_in_ordine_di_walk_forward(self):
+    def test_solidita(self):
+        def trades(period, *nets):
+            return [{'period': period, 'net': n} for n in nets]
+        steady = trades('is', *[0.02] * 6)
+        self.assertAlmostEqual(report.solidity(steady + trades('ho', *[0.01] * 5)), 0.01)
+        self.assertAlmostEqual(report.solidity(steady + trades('ho', 0.05, 0.05, 0.05, 0.05, -0.15)), 0.01 - 0.04)
+        self.assertIsNone(report.solidity(steady + trades('ho', *[0.5] * 4)))
+
+    def test_per_anno(self):
+        text = self.run_report('x', '--years')[1]
+        self.assertRegex(text, r'regola +solidità +2024 +2025 +2026\*')
+        self.assertRegex(text, r'● 102 +\+\d\.\d\d% +\+2.20%  \(5\) +\+2.20%  \(5\) +\+2.20%  \(5\)')
+        self.assertRegex(self.run_report('x', '--rule', '101')[1], r'2026 \(holdout\) +5 +80% +\+1.40% +-1.00% +\+7.00%')
+
+    def test_senza_operazioni_si_ordina_per_walk_forward(self):
+        os.remove(os.path.join(self.root, 'reports/x/AAA/trades.csv'))
+        text = self.run_report('x')[1]
+        self.assertIn('ordino per walk-forward', text)
+        self.assertLess(text.index('● 102'), text.index('  101'))
+        self.assertIn("rilancia l'estrazione", self.run_report('x', '--years')[1])
+
+    def test_catalogo_in_ordine_di_solidita(self):
         code, text = self.run_report('x')
         self.assertEqual(code, 0)
         self.assertLess(text.index('● 102'), text.index('  101'))

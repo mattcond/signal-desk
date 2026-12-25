@@ -64,6 +64,7 @@ Per leggere i risultati nel terminale:
 ```bash
 docker compose exec signal_desk python -m scripts.report                    # elenco delle estrazioni
 docker compose exec signal_desk python -m scripts.report <run>              # riepilogo e regole nel catalogo
+docker compose exec signal_desk python -m scripts.report <run> --years      # rendimenti anno per anno
 docker compose exec signal_desk python -m scripts.report <run> --rule 12592 # dettaglio di una regola
 ```
 
