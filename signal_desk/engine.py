@@ -4,6 +4,7 @@ Le decisioni del giro quotidiano (`evaluate`) e dei tasti (`act`).
 `store` è la tabella delle operazioni, `source` legge le candele: nei test si sostituiscono con versioni in memoria.
 """
 
+import json
 import logging
 import os
 from collections import Counter
@@ -28,6 +29,11 @@ def expiry(fill_time, target_h):
 
 # --- operazioni in corso ------------------------------------------------------------------------------------------
 
+def due(now, when):
+    """È arrivato il giorno di `when`? Conta il giorno e non l'ora, così il giro può essere anche prima delle 8."""
+    return day_start(now) >= day_start(when)
+
+
 def first_touch(source, p, column, level):
     """Apertura della prima candela 1h che ha toccato `level` da `checked_from` in poi, o None."""
     hours = source.candles(p['symbol'], '1h', p['checked_from'] // HOUR_MS * HOUR_MS)
@@ -51,9 +57,9 @@ def is_ending(p, source, now):
         return False
     if p['state'] == 'IN_ATTESA':
         if first_touch(source, p, 'low', p['entry_price']) is None:
-            return now >= p['entry_deadline']
+            return due(now, p['entry_deadline'])
         p = {**p, **filled(p, source, now)}
-    return now >= p['expires_at'] or first_touch(source, p, 'high', p['target_price']) is not None
+    return due(now, p['expires_at']) or first_touch(source, p, 'high', p['target_price']) is not None
 
 
 def review(p, source, now):
@@ -63,9 +69,9 @@ def review(p, source, now):
     if p['state'] == 'IN_ATTESA':
         if first_touch(source, p, 'low', p['entry_price']) is not None:
             return messages.entry_filled(p, is_ending(p, source, now))
-        return messages.entry_expired(p) if now >= p['entry_deadline'] else messages.waiting(p)
+        return messages.entry_expired(p) if due(now, p['entry_deadline']) else messages.waiting(p)
     touched = first_touch(source, p, 'high', p['target_price']) is not None
-    if now >= p['expires_at']:
+    if due(now, p['expires_at']):
         return messages.expired(p, touched)
     return messages.target_hit(p) if touched else messages.open_position(p)
 
@@ -96,15 +102,14 @@ def best_signal(symbol, rules, source, now):
     """La regola attiva sull'ultima candela 1d con la migliore expectancy fuori campione, come riga da inserire."""
     tables, active = {}, []
     for rule in rules:
-        since = rule['data_first']
-        if since not in tables:
-            tables[since] = source.kpi(daily_candles(source, symbol, since, now))
-        if data.signal_of(rule['candidate'], tables[since])[-1]:
-            active.append(rule)
+        key = json.dumps([rule['data_first'], rule['kpi']], sort_keys=True)
+        if key not in tables:
+            tables[key] = source.kpi(daily_candles(source, symbol, rule['data_first'], now), rule['kpi'])
+        if data.signal_of(rule['candidate'], tables[key])[-1]:
+            active.append((rule, tables[key]))
     if not active:
         return None
-    rule = max(active, key=lambda r: r['walk_forward']['expectancy'])
-    kpi = tables[rule['data_first']]
+    rule, kpi = max(active, key=lambda a: a[0]['walk_forward']['expectancy'])
     bar_time = int(kpi['open_time'].iloc[-1])
     mode, entry, deadline = 'market', last_price(source, symbol, now), None
     limit = float(kpi[rule['buy_price_anchor']].iloc[-1]) * (1.0 - rule['buy_drop_pct'])

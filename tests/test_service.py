@@ -61,7 +61,7 @@ class Market:
     def symbols(self):
         return self.names
 
-    def kpi(self, candles):
+    def kpi(self, candles, config):
         return candles
 
     def candles(self, symbol, timeframe, since=0):
@@ -85,7 +85,7 @@ class Fires:
 
 
 def rule(alpha_id='R1', bars=(BAR,), expectancy=0.01, **over):
-    return {'alpha_id': alpha_id, 'candidate': Fires(*bars), 'data_first': START, 'entry_mode': 'market',
+    return {'alpha_id': alpha_id, 'candidate': Fires(*bars), 'data_first': START, 'kpi': None, 'entry_mode': 'market',
             'buy_drop_pct': 0.02, 'buy_delay_bar': 1, 'buy_price_anchor': 'close', 'sell_pct': 0.05, 'target_h': 2,
             'fee': 0.001, 'walk_forward': {'expectancy': expectancy}, **over}
 

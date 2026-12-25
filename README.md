@@ -41,6 +41,17 @@ uscita. Il bot non deve avere un webhook: nessun flusso n8n attivo con un *Teleg
 docker compose exec signal_desk python -m scripts.mine_rules
 ```
 
+I parametri si passano da riga di comando (`--help`) **oppure** da un file, non insieme:
+
+```bash
+cp config/mining.example.yaml config/mining.yaml      # e modificarlo
+docker compose exec signal_desk python -m scripts.mine_rules --config config/mining.yaml
+```
+
+Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, che da riga di comando non si possono
+cambiare. Con `--config` si può aggiungere solo `--dry-run`, che controlla file e candele. Gli indicatori usati finiscono
+nel manifest delle regole e il servizio calcola gli stessi.
+
 Senza Docker, per esempio da un altro computer, `uv` non legge `.env` da solo e va indicato:
 
 ```bash

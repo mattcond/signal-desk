@@ -13,8 +13,8 @@ RULES_DIR = os.environ.get('RULES_DIR') or os.path.join(os.path.dirname(os.path.
 
 def load(rules_dir=RULES_DIR):
     """
-    Ritorna ({simbolo: [regole]}, avvisi). Una regola è il dizionario del manifest più `candidate` (l'evento) e
-    `data_first` (ms). Un manifest di un'altra versione di forgedge si salta: gli eventi salvati non sono garantiti.
+    Ritorna ({simbolo: [regole]}, avvisi). Una regola è il dizionario del manifest più `candidate` (l'evento),
+    `data_first` (ms) e `kpi` (gli indicatori dell'estrazione; None: quelli predefiniti). Un manifest di un'altra versione di forgedge si salta: gli eventi salvati non sono garantiti.
     """
     import forgedge
     rules, notes = {}, []
@@ -32,5 +32,6 @@ def load(rules_dir=RULES_DIR):
         first = int(pd.Timestamp(manifest['data_first']).value // 1_000_000)
         for rule in enabled:
             with open(os.path.join(os.path.dirname(path), f"{rule['alpha_id']}.pkl"), 'rb') as f:
-                rules.setdefault(symbol, []).append({**rule, 'data_first': first, 'candidate': pickle.load(f)})
+                rules.setdefault(symbol, []).append({**rule, 'data_first': first, 'kpi': manifest.get('kpi'),
+                                                     'candidate': pickle.load(f)})
     return rules, notes

@@ -23,6 +23,11 @@ Dal database (variabili d'ambiente in .env.example; bastano permessi di SELECT s
     python -m scripts.mine_rules                        # tutti i simboli della tabella dei simboli
     python -m scripts.mine_rules --symbol BTCUSDC
 
+Con tutti i parametri, indicatori compresi, in un file (in alternativa alle opzioni, non insieme):
+
+    cp config/mining.example.yaml config/mining.yaml
+    python -m scripts.mine_rules --config config/mining.yaml
+
 Da CSV (colonne symbol;timeframe;open_time;open;high;low;close;volume, con righe 1d e 1h):
 
     python -m scripts.mine_rules --csv candle.csv --symbol BTCUSDC
@@ -60,7 +65,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts import replay
+from scripts import mining_config, replay
 from signal_desk.data import build_kpi, list_symbols, normalize, read_candles, signal_of
 
 DATE_FORMATS = ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S')
@@ -204,12 +209,13 @@ def run_forge(train, symbol, args):
     from forgedge import forge, forge_preset
     from forgedge.composition import GradePairingConfig
 
-    overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode}
+    overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode, **args.forge}
     if args.tpm_mode == 'ranged':
         overrides['tpm_tolerance'] = args.tpm_tolerance
     disc, alpha, rule = forge_preset(args.preset, timeframe='1D', asset=symbol, **overrides)
+    alpha = dataclasses.replace(alpha, fee_per_side=args.fee)      # vale anche per il backtest
     rule = dataclasses.replace(rule, base_params=dataclasses.replace(rule.base_params, target_hit_col='high'))
-    if args.tpm_mode == 'ranged':
+    if args.tpm_mode == 'ranged' and 'rd_min_tpm' not in args.forge:
         # il preset chiederebbe al backtest più trade del centro della banda: si usa il suo bordo basso
         floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
@@ -238,7 +244,7 @@ def candidates_of(result, kpi_train):
     return rows, signals
 
 
-def export_kept(result, kept, export_dir):
+def export_kept(result, kept, export_dir, kpi):
     """Scrive .pkl, .yaml e ricetta KPI delle sole regole tenute, con export_rules di forgedge."""
     from forgedge.deployment import PromotionGateConfig, export_rules
     chosen = set(kept)
@@ -246,7 +252,7 @@ def export_kept(result, kept, export_dir):
         result, rule_responses=[(c, r) for c, r in result.rule_responses if c.alpha_id in chosen])
     gate = PromotionGateConfig(block_duplicate=False, block_isolated=False, block_rotation_only=False,
                                require_consistency=False)
-    return export_rules([subset], export_dir, config=gate, promotable_only=False)
+    return export_rules([subset], export_dir, config=gate, promotable_only=False, kpi_config=kpi['indicators'])
 
 
 def compare_rule(row, kpi, hourly, cut, args):
@@ -321,7 +327,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
     os.makedirs(report_dir, exist_ok=True)
 
     t0 = time.monotonic()
-    kpi = build_kpi(daily)
+    kpi = build_kpi(daily, args.kpi)
     train = kpi[kpi['open_dt'] < cut].reset_index(drop=True)
     assert train['open_dt'].max() < cut, "la discovery vedrebbe barre dell'holdout"
 
@@ -346,7 +352,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
         if exported:
             rules.append(manifest_rule(row, numbers))
     if rules:
-        export_kept(result, [r['alpha_id'] for r in rules], rules_dir)
+        export_kept(result, [r['alpha_id'] for r in rules], rules_dir, args.kpi)
     pd.DataFrame(table).to_csv(os.path.join(report_dir, 'rules.csv'), index=False)
     pd.DataFrame(limits).to_csv(os.path.join(report_dir, 'limits.csv'), index=False)
 
@@ -355,7 +361,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
             'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'),
             'forgedge': forgedge.__version__}
     with open(os.path.join(rules_dir, 'manifest.yaml'), 'w', encoding='utf-8') as f:
-        yaml.safe_dump({**meta, 'rules': rules}, f, sort_keys=False, allow_unicode=True, width=200)
+        yaml.safe_dump({**meta, 'kpi': args.kpi, 'rules': rules}, f, sort_keys=False, allow_unicode=True, width=200)
 
     def positive(column):
         return int(sum(1 for r in table if (r.get(column) or 0) > 0))
@@ -374,7 +380,10 @@ def mine_symbol(symbol, args, daily, hours, run_id):
 # ---------------------------------------------------------------------------------------------------------------
 
 def build_parser():
-    p = argparse.ArgumentParser(description="Mining di regole 1d con forgedge e replay 'come si opera'.")
+    p = argparse.ArgumentParser(description="Mining di regole 1d con forgedge e replay 'come si opera'.",
+                                allow_abbrev=False)
+    p.add_argument('--config', help="file YAML con tutti i parametri, in alternativa alle altre opzioni "
+                                    "(si combina solo con --dry-run). Esempio: config/mining.example.yaml")
     p.add_argument('--symbol', action='append', default=[], help="si può ripetere; senza: tutti")
     p.add_argument('--holdout-start', default='2026-01-01', help="la discovery vede solo le barre precedenti")
     p.add_argument('--csv', help="legge le candele da un CSV invece che dal database")
@@ -396,6 +405,7 @@ def build_parser():
     p.add_argument('--min-train-bars', type=int, default=MIN_TRAIN_BARS)
     p.add_argument('--min-holdout-bars', type=int, default=MIN_HOLDOUT_BARS)
     p.add_argument('--allow-gaps', action='store_true', help="va avanti anche se mancano più dell'1%% di candele")
+    p.add_argument('--fee', type=float, default=0.002, help="fee per lato: 0.002 = 0,2%%")
     p.add_argument('--n-jobs', type=int, default=4)
     p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
     p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))
@@ -428,7 +438,7 @@ def strip_symbols(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(argv)
+    args = mining_config.parse(build_parser(), argv)
     try:
         cut = parse_utc(args.holdout_start)
         symbols = args.symbol
@@ -470,7 +480,8 @@ def main(argv=None):
             if args.dry_run:
                 max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
                 info = check_candles(daily, '1d', cut, args.min_train_bars, args.min_holdout_bars, max_gap)
-                print(f"{symbol}: 1d {json.dumps(info)}\n  1h {json.dumps(check_candles(hours, '1h', cut, max_gap=max_gap))}")
+                print(f"{symbol}: 1d {json.dumps(info)}\n  1h {json.dumps(check_candles(hours, '1h', cut, max_gap=max_gap))}\n"
+                      f"  KPI Table: {build_kpi(daily, args.kpi).shape[1]} colonne")
                 continue
             warnings.filterwarnings('ignore')
             mine_symbol(symbol, args, daily, hours, run_id)
