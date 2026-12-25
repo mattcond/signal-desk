@@ -5,6 +5,7 @@ descrive da solo un'intera estrazione. Nel file le chiavi sono le stesse opzioni
     symbols   lista dei simboli (senza: tutti)
     kpi       indicatori della KPI Table (signal_desk.data.resolve_kpi)
     forge     soglie dei preset di forgedge (FORGE_KEYS)
+    composition  quali gradi si combinano e quante combinazioni si provano (GradePairingConfig di forgedge)
 """
 
 from signal_desk.data import resolve_kpi
@@ -18,9 +19,9 @@ FORGE_KEYS = {'max_dispersion', 'dispersion_margin', 'min_episodes', 'event_coun
 
 
 def parse(parser, argv):
-    """Come parser.parse_args, con il file di --config al posto delle opzioni. Aggiunge `kpi` e `forge`."""
+    """Come parser.parse_args, con il file di --config al posto delle opzioni. Aggiunge `kpi`, `forge` e `composition`."""
     args = parser.parse_args(argv)
-    args.kpi, args.forge = None, {}
+    args.kpi, args.forge, args.composition = None, {}, {}
     if args.config:
         given = {a.dest for a in parser._actions
                  if any(t == o or t.startswith(o + '=') for t in argv for o in a.option_strings)}
@@ -69,11 +70,49 @@ def apply(parser, args, config):
                 raise ValueError(f"forge: sconosciuti {', '.join(map(str, unknown))}. "
                                  f"Disponibili: {', '.join(sorted(FORGE_KEYS))}")
             args.forge = {k: tuple(v) if isinstance(v, list) else v for k, v in value.items() if v is not None}
+        elif key == 'composition':
+            args.composition = composition(value)
         elif key not in actions:
             raise ValueError(f"chiave sconosciuta: {key}. Disponibili: "
-                             f"{', '.join(['symbols', 'kpi', 'forge', *sorted(actions)])}")
+                             f"{', '.join(['symbols', 'kpi', 'forge', 'composition', *sorted(actions)])}")
         elif not (args.worker and key == 'run_id'):  # deciso dal processo principale
             setattr(args, key, convert(actions[key], key, value))
+
+
+def composition(value):
+    """Controlla il blocco `composition` e lo prepara per GradePairingConfig."""
+    def grades(where, items):
+        if not isinstance(items, list) or not set(map(str, items)) <= set('ABCD'):
+            raise ValueError(f"composition.{where}: serve una lista di gradi fra A, B, C, D")
+        return tuple(items)
+
+    def cap(where, number):
+        if type(number) is not int or number < 0:
+            raise ValueError(f"composition.{where}: serve un intero da 0 in su")
+        return number
+
+    if not isinstance(value, dict):
+        raise ValueError("composition: servono coppie chiave: valore")
+    out = {}
+    for key, v in value.items():
+        if v is None:
+            continue
+        if key == 'adjacency':
+            if not isinstance(v, dict):
+                raise ValueError("composition.adjacency: serve grado: [gradi]")
+            grades(key, list(v))
+            out[key] = {g: grades(f'{key}.{g}', partners) for g, partners in v.items()}
+        elif key == 'exhaustive_grades':
+            out[key] = frozenset(grades(key, v))
+        elif key in ('per_stratum_pair_cap', 'per_stratum_triple_cap', 'exhaustive_safety_cap'):
+            out[key] = cap(key, v)
+        elif key == 'max_constituent_jaccard':
+            if type(v) not in (int, float) or not 0 < v <= 1:
+                raise ValueError(f"composition.{key}: serve un numero fra 0 e 1")
+            out[key] = v
+        else:
+            raise ValueError(f"composition: chiave sconosciuta: {key}. Per il numero di condizioni usa max_components")
+    return out
 
 
 def convert(action, key, value):

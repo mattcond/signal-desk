@@ -37,6 +37,7 @@ Report, per simbolo:
     rules.csv       per ogni regola tenuta: walk-forward, backtest e replay, prima e dopo --holdout-start
     limits.csv      lo stesso replay con al massimo 1, 2, 3 e infinite operazioni insieme: serve a scegliere
                     MAX_PER_SYMBOL
+    trades.csv      le singole operazioni del replay, una alla volta: da qui i rendimenti per anno di scripts.report
     run.json        parametri, versioni, qualità dei dati e conteggi
 
 Avvertenze:
@@ -66,6 +67,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from scripts import mining_config, replay
+from signal_desk.clock import local
 from signal_desk.data import build_kpi, list_symbols, normalize, read_candles, signal_of
 
 DATE_FORMATS = ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S')
@@ -222,7 +224,7 @@ def run_forge(train, symbol, args):
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
     return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
                  alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
-                 grade_pairing_config=GradePairingConfig(max_components=args.max_components),
+                 grade_pairing_config=GradePairingConfig(max_components=args.max_components, **args.composition),
                  n_jobs=args.n_jobs, progress=True, run_registry=False)
 
 
@@ -258,7 +260,8 @@ def export_kept(result, kept, export_dir, kpi):
 def compare_rule(row, kpi, hourly, cut, args):
     """
     Backtest di forgedge e replay sugli stessi segnali, prima (is_) e dopo (ho_) il taglio. Ritorna le colonne di
-    rules.csv e le righe di limits.csv (il replay con 1, 2, 3 e infinite operazioni insieme).
+    rules.csv, le righe di limits.csv (il replay con 1, 2, 3 e infinite operazioni insieme) e quelle di trades.csv (le
+    operazioni, una alla volta).
     """
     from forgedge.rule_discovery.backtest import run_backtest
 
@@ -280,7 +283,7 @@ def compare_rule(row, kpi, hourly, cut, args):
     frame['signal'] = signal.astype(int)
     _, trades = run_backtest(frame, 'signal', params, timestamp_col='open_dt', return_trades=True)
 
-    out, limits = {}, []
+    out, limits, trade_rows = {}, [], []
     dates = kpi['open_dt']
     usable = {i for i, _ in replayed}
     for label, mask in (('is', (dates < cut).to_numpy()), ('ho', (dates >= cut).to_numpy())):
@@ -290,10 +293,16 @@ def compare_rule(row, kpi, hourly, cut, args):
         sub = [res for i, res in replayed if mask[i]]
         for prefix, values in (('op', replay.stats(sub)), ('one', replay.stats(replay.at_most(sub, 1)))):
             out.update({f'{label}_{prefix}_{k}': v for k, v in values.items()})
+        for res in replay.at_most(sub, 1):
+            if res['filled']:
+                trade_rows.append({'alpha_id': row['alpha_id'], 'period': label,
+                                   'date': local(res['run']).strftime('%Y-%m-%d'),
+                                   'closed': local(res['end']).strftime('%Y-%m-%d'), 'entry': float(f"{res['entry']:.8g}"),
+                                   'exit': float(f"{res['exit']:.8g}"), 'net': round(res['net'], 6), 'target_hit': res['target_hit']})
         for n in LIMITS:
             limits.append({'alpha_id': row['alpha_id'], 'period': label, 'limit': n or 'nessuno',
                            **replay.stats(replay.at_most(sub, n))})
-    return out, limits
+    return out, limits, trade_rows
 
 
 def manifest_rule(row, numbers):
@@ -339,11 +348,12 @@ def mine_symbol(symbol, args, daily, hours, run_id):
 
     hourly = replay.Hourly(hours)
     by_id = {r['alpha_id']: r for r in rows}
-    table, rules, limits = [], [], []
+    table, rules, limits, operations = [], [], [], []
     for alpha_id in kept:
         row = by_id[alpha_id]
-        numbers, by_limit = compare_rule(row, kpi, hourly, cut, args)
+        numbers, by_limit, trades = compare_rule(row, kpi, hourly, cut, args)
         limits += by_limit
+        operations += trades
         params = row['rule'].params
         exported = args.no_holdout_filter or survives_holdout(numbers, args.min_holdout_trades)
         table.append({'alpha_id': alpha_id, 'exported': exported, 'verdict': row['verdict'], 'expression': row['rule'].expression,
@@ -355,6 +365,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
         export_kept(result, [r['alpha_id'] for r in rules], rules_dir, args.kpi)
     pd.DataFrame(table).to_csv(os.path.join(report_dir, 'rules.csv'), index=False)
     pd.DataFrame(limits).to_csv(os.path.join(report_dir, 'limits.csv'), index=False)
+    pd.DataFrame(operations).to_csv(os.path.join(report_dir, 'trades.csv'), index=False)
 
     meta = {'symbol': symbol, 'timeframe': '1d', 'holdout_start': str(cut), 'data_first': info['first'],
             'data_last': info['last'], 'run_hour': args.run_hour, 'timezone': replay.TIMEZONE,

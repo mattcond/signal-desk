@@ -59,6 +59,17 @@ uv run --env-file .env python -m scripts.mine_rules      # dal database: DB_HOST
 uv run python -m scripts.mine_rules --csv candle.csv.gz  # da un export delle candele: .env non serve
 ```
 
+Per leggere i risultati nel terminale:
+
+```bash
+docker compose exec signal_desk python -m scripts.report                    # elenco delle estrazioni
+docker compose exec signal_desk python -m scripts.report <run>              # riepilogo e regole nel catalogo
+docker compose exec signal_desk python -m scripts.report <run> --years      # rendimenti anno per anno
+docker compose exec signal_desk python -m scripts.report <run> --rule 12592 # dettaglio di una regola
+```
+
+Gli stessi dati sono nei file:
+
 - `reports/<run>/<simbolo>/rules.csv`: per ogni regola il walk-forward di forge, il backtest (`bt_`), il replay "come si
   opera" sugli stessi segnali (`op_`) e con una operazione alla volta (`one_`), prima (`is_`) e dopo (`ho_`) l'inizio
   dell'holdout.
