@@ -141,6 +141,28 @@ class Sources(unittest.TestCase):
                 data.query('SELECT 1')
 
 
+class Source(unittest.TestCase):
+    def choose(self, *argv, **env):
+        args = mr.build_parser().parse_args(argv)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(mr, 'list_symbols', return_value=['dalla tabella dei simboli']), \
+                mock.patch.object(mr, 'candle_symbols', return_value=['dalle candele']):
+            mr.choose_source(args)
+            return os.environ.get('CANDLE_TABLE'), mr.all_symbols(args)[0]
+
+    def test_la_tabella_indicata_prevale_su_env(self):
+        self.assertEqual(self.choose('--candle-table', 'qhf.candle', CANDLE_TABLE='x', SYMBOL_TABLE='y'),
+                         ('qhf.candle', 'dalla tabella dei simboli'))
+        self.assertEqual(self.choose('--candle-table', 'qhf.candle'), ('qhf.candle', 'dalle candele'))
+        self.assertEqual(self.choose(CANDLE_TABLE='x'), ('x', 'dalla tabella dei simboli'))
+
+    def test_tabella_e_csv_si_escludono(self):
+        with self.assertRaisesRegex(ValueError, 'non entrambi'):
+            self.choose('--candle-table', 'candle', '--csv', 'c.csv')
+        with self.assertRaisesRegex(ValueError, 'non valido'):
+            self.choose('--candle-table', 'candle; DROP TABLE x')
+
+
 class KilledWorker(unittest.TestCase):
     def test_il_motivo_si_vede_e_si_prosegue(self):
         codes = [mock.Mock(returncode=c) for c in (-9, 0)]
