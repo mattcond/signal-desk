@@ -1,8 +1,8 @@
 """
 Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rigiocato insieme con il motore del servizio.
 
-    python -m scripts.portfolio                                  # profilo, composizione, sovrapposizioni
-    python -m scripts.portfolio --add ID:15293 --add ID:9472     # come cambierebbe con queste regole di un'estrazione
+    python -m scripts.portfolio                                  # profilo, vantaggio di ogni strategia, composizione
+    python -m scripts.portfolio --add ID:15293 --add ID:9472     # queste regole di un'estrazione portano vantaggio?
     python -m scripts.portfolio --add cartella/NOME              # o con i tre file di una regola
     python -m scripts.portfolio --without SUI-1                  # come sarebbe senza
 
@@ -33,7 +33,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAR_WIDTH = 28
 EXACT_UP_TO = 12             # strategie per cui si provano tutte le combinazioni; oltre, SAMPLED_ORDERS ordini a caso
 SAMPLED_ORDERS = 500
-NEAR_DAYS = 1                # due segnali a un giorno di distanza sono lo stesso momento di mercato
+MIN_GAIN = 0.10              # quanto deve aggiungere una strategia, in totale sul periodo, per portare vantaggio
+RATIO_TOLERANCE = 0.01       # totale/discesa è peggiorato solo oltre questa quota
+VERDICTS = {
+    '': 'aggiunge in più di metà degli anni, senza peggiorare totale/discesa',
+    'rende poco': 'guadagna poco già da sola',
+    'arriva tardi': 'le sue occasioni sono già prese da altre strategie sullo stesso titolo',
+    'toglie il posto': 'fa saltare operazioni di altre strategie che valgono quanto le sue, o di più',
+    'rischia troppo': 'guadagna, ma la discesa cresce di più',
+    'incostante': 'aggiunge nel totale, ma non in più di metà degli anni',
+}
 
 
 # --- strategie e candele ------------------------------------------------------------------------------------------
@@ -193,16 +202,47 @@ def average_contributions(names, value):
     return out
 
 
-def overlap(portfolio, a, b):
-    """Quota dei segnali di `a` che ha un segnale di `b` entro NEAR_DAYS, nel periodo."""
-    def days(name):
-        s = portfolio.strategies[name]
-        times = portfolio.markets[s['ticker']].times['1d'][s['signal']]
-        return times[(times >= portfolio.start) & (times <= portfolio.end)]
-    x, y = days(a), days(b)
-    if not len(x) or not len(y):
-        return None
-    return float(np.mean(np.abs(x[:, None] - y[None, :]).min(axis=1) <= NEAR_DAYS * DAY_MS))
+def advantage(portfolio, name, others):
+    """
+    Aggiungere `name` al portafoglio `others` porta vantaggio? E se no, perché? (vedi VERDICTS)
+
+    "sì" se aggiunge almeno MIN_GAIN, senza peggiorare il rapporto totale/discesa e in più di metà degli anni. Quello che
+    fa da sola si divide sempre così: alone = covered + own (le sue operazioni nel portafoglio), e gain = own - displaced.
+    """
+    before, after = profile(portfolio, others), profile(portfolio, [*others, name])
+    alone = portfolio.operations([name])
+    mine = [r for r in after['operations'] if r['rule_id'] == name]
+    out = {'before': before, 'after': after, 'alone': portfolio.total([name]), 'n_alone': len(alone), 'n_own': len(mine),
+           'own': float(portfolio.equity(mine)[0][-1]), 'gain': after['total'] - before['total'],
+           'years': {y: v - before['years'][y] for y, v in after['years'].items()}, 'taken_by': {}}
+    out['covered'], out['displaced'] = out['alone'] - out['own'], out['own'] - out['gain']
+    entries = {r['entry_time'] for r in mine}
+    rivals = [r for r in after['operations'] if r['symbol'] == portfolio.strategies[name]['ticker'] and r['rule_id'] != name]
+    for r in alone:                                      # chi occupava il titolo quando sarebbe entrata
+        if r['entry_time'] not in entries:
+            for who in {x['rule_id'] for x in rivals if x['entry_time'] <= r['entry_time'] < (x['exit_time'] or np.inf)}:
+                out['taken_by'][who] = out['taken_by'].get(who, 0) + 1
+    out['good_years'] = sum(v >= 0.005 for v in out['years'].values())
+    if out['gain'] < MIN_GAIN:
+        out['answer'] = 'no'
+        out['why'] = 'rende poco' if out['alone'] < MIN_GAIN else \
+            'arriva tardi' if out['covered'] >= out['displaced'] else 'toglie il posto'
+    elif others and ratio(after) < ratio(before) * (1 - RATIO_TOLERANCE):
+        out['answer'], out['why'] = 'no', 'rischia troppo'
+    elif out['good_years'] * 2 <= len(out['years']):
+        out['answer'], out['why'] = 'incerto', 'incostante'
+    else:
+        out['answer'], out['why'] = 'sì', ''
+    return out
+
+
+def ratio(p):
+    return p['total'] / p['drawdown'] if p['drawdown'] > 1e-9 else math.inf
+
+
+def per_year(portfolio, value):
+    """Un totale riportato all'anno, senza reinvestire."""
+    return value * 365.25 * DAY_MS / (portfolio.end - portfolio.start + DAY_MS)
 
 
 def worst_weeks(p, portfolio, n=5):
@@ -227,7 +267,9 @@ def worst_weeks(p, portfolio, n=5):
 # --- testo --------------------------------------------------------------------------------------------------------
 
 def pct(value, digits=0):
-    return '-' if value is None else f'{value:+.{digits}%}'
+    if value is None:
+        return '-'
+    return f'{round(value, digits + 2) + 0.0:+.{digits}%}'              # + 0.0: mai "-0%"
 
 
 def comparison(rows, style, first='portafoglio'):
@@ -290,24 +332,77 @@ def composition(portfolio, names, style):
                       'è il suo contributo su tutti gli ordini possibili: non dipende da chi entra prima')]
 
 
-def overlaps(portfolio, names, style):
+def ratio_text(p):
+    return f'{ratio(p):.1f}' if ratio(p) < math.inf else '-'
+
+
+def advantage_table(portfolio, names, style, explained=()):
+    """
+    Ogni strategia giudicata come se fosse la nuova, rispetto a tutte le altre: la tabella e poi, nello stesso ordine, la
+    spiegazione di ogni esito. `explained`: quelle già spiegate sopra.
+    """
+    found = {n: advantage(portfolio, n, [o for o in names if o != n]) for n in names}
+    years = list(found[names[0]]['years'])
     wide = max(map(len, names)) + 2
-    cell = max(7, wide)
-    lines = ['', style.bold('Segnali negli stessi giorni'), ' ' * wide + ''.join(f'{n:>{cell}}' for n in names)]
-    for a in names:
-        shares = [None if a == b else overlap(portfolio, a, b) for b in names]
-        lines.append(f'{a:<{wide}}' + ''.join(
-            f"{'·' if a == b else '-' if v is None else f'{v:.0%}':>{cell}}" for b, v in zip(names, shares)))
-    lines.append(style.dim(f'quota dei segnali della riga con un segnale della colonna entro {NEAR_DAYS} giorno'))
+    lines = ['', style.bold('Quali strategie portano vantaggio?'),
+             style.dim('ognuna come se fosse la nuova, aggiunta a tutte le altre'),
+             style.dim(f"{'':<{wide}}{'da sola':>8}{'aggiunge':>10}{'discesa':>13}{'tot/disc':>14}  │"
+                       + ''.join(f'{y:>6}' for y in years) + '  │ vantaggio?')]
+    order = {'sì': 0, 'incerto': 1, 'no': 2}
+    ranked = sorted(found.items(), key=lambda kv: (order[kv[1]['answer']], -kv[1]['gain']))
+    for n, a in ranked:
+        before, after = a['before'], a['after']
+        lines.append(f"{n:<{wide}}{pct(a['alone']):>8}{style.signed(a['gain'], 10, 0)}"
+                     f"{f'{before['drawdown']:.0%} → {after['drawdown']:.0%}':>13}"
+                     f"{f'{ratio_text(before)} → {ratio_text(after)}':>14}  │"
+                     + ''.join(f'{100 * v:>+6.0f}'.replace('-0', '+0') if abs(v) < 0.005 else f'{100 * v:>+6.0f}'
+                               for v in a['years'].values()) + f"  │ {verdict(a, style)}")
+    lines.append(style.dim(f'sì: aggiunge almeno {MIN_GAIN:.0%} in totale, in più di metà degli anni, senza peggiorare '
+                           'totale/discesa'))
+    for n, a in ranked:
+        if n not in explained:
+            lines += ['', *advantage_text(portfolio, n, a, style)]
     return lines
 
 
-def detail_lines(portfolio, names, whole, style, width):
-    """Di cosa è fatto un portafoglio: rischi, composizione, sovrapposizioni e settimane peggiori."""
+def verdict(a, style):
+    colour = {'sì': '32', 'incerto': '33', 'no': '31'}[a['answer']]
+    return style(colour, a['answer']) + (f": {a['why']}" if a['why'] else '')
+
+
+def advantage_text(portfolio, name, a, style):
+    """Perché una strategia porta vantaggio, o no. `a` è il risultato di advantage."""
+    s, before, after = portfolio.strategies[name], a['before'], a['after']
+    ticker = s['ticker']
+    who = ', '.join(f'{k} {v}' for k, v in sorted(a['taken_by'].items(), key=lambda kv: -kv[1]))
+    steps = [(a['alone'], f"da sola, {a['n_alone']} operazioni"),
+             (-a['covered'], f'con {ticker} già occupato da altre' + (f' ({who})' if who else '') if a['covered'] > 0
+              else 'entrando in giorni diversi da quelli che avrebbe da sola'),
+             (-a['displaced'], 'operazioni che toglie alle altre' if a['displaced'] > 0
+              else 'operazioni che le altre fanno in più')]
+    return [style.bold(f'{name} su {ticker}: porta vantaggio? ') + verdict(a, style),
+            style.dim('  ' + s['expression']),
+            f"  {VERDICTS[a['why']]}",
+            f"  guadagno   {pct(before['total'])} → {pct(after['total'])}  ({pct(a['gain'])}, "
+            f"{pct(per_year(portfolio, a['gain']))} all'anno)",
+            '  per anno   ' + ' · '.join(f'{y} {pct(v)}' for y, v in a['years'].items())
+            + f"  (aggiunge in {a['good_years']} su {len(a['years'])})",
+            f"  rischio    discesa {before['drawdown']:.0%} → {after['drawdown']:.0%} · totale/discesa "
+            f"{ratio_text(before)} → {ratio_text(after)}",
+            '  da dove viene',
+            *(f'    {pct(v):>6}  {text}' for k, (v, text) in enumerate(steps) if k == 0 or abs(v) >= 0.005),
+            f"    {pct(a['gain']):>6}  aggiunge, con {a['n_own']} operazioni nel portafoglio"]
+
+
+def detail_lines(portfolio, names, whole, style, width, explained=()):
+    """Di cosa è fatto un portafoglio: rischi, vantaggio di ogni strategia, composizione e settimane peggiori."""
     lines = [f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
-             f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme"]
+             f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme",
+             f"all'anno {pct(per_year(portfolio, whole['total']))}, senza reinvestire"
+             + (f": {pct(per_year(portfolio, whole['total']) / whole['max_open'])} del capitale che serve"
+                if whole['max_open'] else '')]
     if len(names) > 1:
-        lines += composition(portfolio, names, style) + overlaps(portfolio, names, style)
+        lines += advantage_table(portfolio, names, style, explained) + composition(portfolio, names, style)
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]
@@ -324,8 +419,8 @@ def main_text(portfolio, names, style, width):
 
 def change_text(portfolio, base, added, removed, style, width):
     """
-    Oggi contro: ogni candidata aggiunta da sola, tutte insieme, e senza quelle da togliere. Poi il dettaglio del
-    portafoglio con tutte le modifiche.
+    Prima la risposta per ogni candidata, poi oggi contro: ogni candidata aggiunta da sola, tutte insieme, e senza quelle
+    da togliere. In fondo il dettaglio del portafoglio con tutte le modifiche.
     """
     kept = [n for n in base if n not in removed]
     rows = [('oggi', profile(portfolio, base))] if base else []
@@ -334,20 +429,16 @@ def change_text(portfolio, base, added, removed, style, width):
     rows += [(f'con {n}', profile(portfolio, kept + [n])) for n in added]
     if len(added) > 1:
         rows.append(('con tutte', profile(portfolio, kept + added)))
-    lines = [*comparison(rows, style), '', *years_lines(rows, style)]
+    lines = []
     for n in added:
-        s = portfolio.strategies[n]
-        others = [(overlap(portfolio, n, o), o) for o in kept]
-        others = sorted(((v, o) for v, o in others if v), reverse=True)[:3]
-        own = sum(r['rule_id'] == n for r in profile(portfolio, kept + [n])['operations'])
-        lines += ['', style.bold(f"{n} · {s['ticker']}"), style.dim('  ' + s['expression']),
-                  f"  {own} operazioni nel portafoglio · segnali in comune: "
-                  + (', '.join(f'{o} {v:.0%}' for v, o in others) or 'nessuno')]
+        lines += [*advantage_text(portfolio, n, advantage(portfolio, n, kept), style), '']
+    lines += [*comparison(rows, style), '', *years_lines(rows, style)]
     final = kept + added
     if final:
         changes = [f"senza {', '.join(removed)}"] * bool(removed) + [f"con {', '.join(added)}"] * bool(added)
         lines += ['', style.bold(f"Il portafoglio {' e '.join(changes)}"), '',
-                  *detail_lines(portfolio, final, profile(portfolio, final), style, width)]
+                  *detail_lines(portfolio, final, profile(portfolio, final), style, width,
+                                explained=added if len(added) == 1 else ())]     # con più candidate cambia il confronto
     return '\n'.join(lines)
 
 

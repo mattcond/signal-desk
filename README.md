@@ -52,6 +52,17 @@ Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, c
 cambiare. Con `--config` si possono aggiungere solo `--dry-run`, che controlla file e candele, e `--list-kpi`, che stampa i
 nomi dei KPI costruiti da quella configurazione, da usare in `kpi.lags`.
 
+Per provare una configurazione e poter tornare indietro:
+
+```bash
+docker compose exec signal_desk python -m scripts.mine_rules --backup-config      # config/backup/mining_<data-ora>.yaml
+docker compose exec signal_desk python -m scripts.mine_rules --restore-config     # elenca le copie
+docker compose exec signal_desk python -m scripts.mine_rules --restore-config 20260101-090000
+```
+
+Il ripristino sovrascrive `config/mining.yaml`; se il file attuale non è in nessuna copia, prima lo salva. Per un altro file
+si aggiunge `--config`.
+
 Senza Docker, per esempio da un altro computer, `uv` non legge `.env` da solo e va indicato:
 
 ```bash
@@ -97,8 +108,8 @@ docker compose exec signal_desk python -m scripts.activate                      
 **Il portafoglio** nel suo insieme, rigiocato con il motore del servizio:
 
 ```bash
-docker compose exec signal_desk python -m scripts.portfolio                      # profilo, composizione, sovrapposizioni
-docker compose exec signal_desk python -m scripts.portfolio --add <run>:15293    # come cambia aggiungendo una regola
+docker compose exec signal_desk python -m scripts.portfolio                      # profilo, vantaggio di ogni strategia, composizione
+docker compose exec signal_desk python -m scripts.portfolio --add <run>:15293    # una regola porta vantaggio? se no, perché?
 docker compose exec signal_desk python -m scripts.portfolio --without SUI-1      # o togliendola
 ```
 

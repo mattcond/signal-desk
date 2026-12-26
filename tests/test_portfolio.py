@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -143,21 +144,74 @@ class Profile(Base):
             self.assertEqual([portfolio.bar(a, b, 0.0, 1.0) for a, b in ((0, 0.5), (0.5, 1), (1, 0.7), (1, 1.001), (1, 1))],
                              ['█████     ', '     █████', '       ░░░', '         █', '          '])
 
-    def test_segnali_in_comune(self):
-        p = self.build([strategy('A', 5, 20), strategy('B', 6, 30, 40, 50, ticker='BBB'), strategy('C')])
-        self.assertEqual((portfolio.overlap(p, 'A', 'B'), portfolio.overlap(p, 'B', 'A')), (0.5, 0.25))
-        self.assertIsNone(portfolio.overlap(p, 'A', 'C'))
+
+class Advantage(Base):
+    def judge(self, new, others, moves=None):
+        p = self.build([new, *others], moves)
+        a = portfolio.advantage(p, new['name'], [o['name'] for o in others])
+        self.assertAlmostEqual(a['alone'] - a['covered'] - a['displaced'], a['gain'])       # i conti tornano sempre
+        return p, a
+
+    @staticmethod
+    def up(*days, level=111.0):
+        return {START + d * DAY: {'high': level} for d in days}
+
+    def test_porta_vantaggio(self):
+        p, a = self.judge(strategy('N', 2, 10), [strategy('B', 20, ticker='BBB')], {'AAA': self.up(4, 12)})
+        self.assertEqual((a['answer'], a['why']), ('sì', ''))
+        self.assertAlmostEqual(a['gain'], 0.20)
+        self.assertEqual(portfolio.advantage(p, 'N', [])['answer'], 'sì')        # anche da un portafoglio vuoto
+
+    def test_arriva_tardi(self):
+        better = strategy('B', 2, 10, walk_forward_expectancy=0.02)
+        p, a = self.judge(strategy('N', 2, 10), [better], {'AAA': self.up(4, 12)})
+        self.assertEqual((a['answer'], a['why'], a['taken_by'], a['n_own']), ('no', 'arriva tardi', {'B': 2}, 0))
+        self.assertAlmostEqual(a['covered'], 0.20)
+        text = '\n'.join(portfolio.advantage_text(p, 'N', a, Style(False)))
+        self.assertIn('N su AAA: porta vantaggio? no: arriva tardi', text)
+        self.assertRegex(text, r'-20%  con AAA già occupato da altre \(B 2\)')
+
+    def test_toglie_il_posto(self):
+        # N entra il giorno prima e occupa il titolo quando B avrebbe guadagnato lo stesso
+        new = strategy('N', 2, sell_pct=0.5, target_h=5)
+        moves = {'AAA': {START + 5 * DAY: {'high': 111.0}, START + 8 * DAY: {'da qui': 112.0}}}
+        _, a = self.judge(new, [strategy('B', 3)], moves)
+        self.assertEqual((a['answer'], a['why']), ('no', 'toglie il posto'))
+        self.assertAlmostEqual(a['displaced'], 0.10)
+
+    def test_rende_poco(self):
+        self.assertEqual(self.judge(strategy('N', 2), [strategy('B', 20)])[1]['why'], 'rende poco')
+
+    def test_rischia_troppo(self):
+        moves = {'AAA': {START + 4 * DAY: {'da qui': 60.0}, START + 5 * DAY: {'da qui': 100.0}, **self.up(9)},
+                 'BBB': self.up(22)}
+        _, a = self.judge(strategy('N', 2, target_h=3, sell_pct=0.105), [strategy('B', 20, ticker='BBB')],
+                          {**moves, 'AAA': {**moves['AAA'], START + 6 * DAY: {'high': 111.0}}})
+        self.assertEqual((a['answer'], a['why']), ('no', 'rischia troppo'))
+
+    def test_incostante(self):
+        with mock.patch.object(portfolio, 'period_changes', side_effect=lambda p, v, form: (
+                {'2025': 0.0, '2026': float(v[-1])} if form == '%Y' else {'2026-01': float(v[-1])})):
+            _, a = self.judge(strategy('N', 2), [strategy('B', 20)], {'AAA': self.up(4)})
+        self.assertEqual((a['answer'], a['why']), ('incerto', 'incostante'))
+
+    def test_valore_annuo(self):
+        p = self.build([strategy('A', 2)])                                         # 60 giorni
+        self.assertAlmostEqual(portfolio.per_year(p, 0.60), 0.01 * 365.25)
 
 
 class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Come si compone il rendimento', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
+        for expected in ('Come si compone il rendimento', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
+        rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
+        self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine
         text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
+        self.assertEqual(text.count('+N su AAA: porta vantaggio?'), 1)               # già spiegata in cima
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
-        self.assertIn('1 operazioni nel portafoglio · segnali in comune: nessuno', text)
+        self.assertTrue(text.startswith('+N su AAA: porta vantaggio? no: rende poco'))
         detail = text[text.index('Il portafoglio senza B e con +N'):]
         self.assertIn('Come si compone la discesa massima', detail)
         self.assertNotRegex(detail, r'\nB ')

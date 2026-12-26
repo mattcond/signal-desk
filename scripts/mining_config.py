@@ -8,10 +8,20 @@ descrive da solo un'intera estrazione. Nel file le chiavi sono le stesse opzioni
     composition  quali gradi si combinano e quante combinazioni si provano (GradePairingConfig di forgedge)
 """
 
+import os
+import re
+import shutil
+import time
+
+from signal_desk.clock import local, now_ms
 from signal_desk.data import resolve_kpi
 
-ALONE_WITH_CONFIG = {'config', 'dry_run', 'list_kpi'}
-INTERNAL = {'config', 'dry_run', 'list_kpi', 'worker', 'symbol', 'help'}
+DEFAULT_CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'config', 'mining.yaml')
+BACKUP_DIR = 'backup'                                # accanto al file di configurazione
+BACKUP_NAME = re.compile(r'(?P<stem>.+)_(?P<when>\d{8}-\d{6})(?P<extension>\.ya?ml)')
+
+ALONE_WITH_CONFIG = {'config', 'dry_run', 'list_kpi', 'backup_config', 'restore_config'}
+INTERNAL = {'config', 'dry_run', 'list_kpi', 'backup_config', 'restore_config', 'worker', 'symbol', 'help'}
 # soglie di forge_preset; frequenza e colonne hanno già le loro opzioni
 FORGE_KEYS = {'max_dispersion', 'dispersion_margin', 'min_episodes', 'event_counting', 'min_lift', 'min_cohens_d',
               'fdr_q', 'oos_max_p', 'horizon_grid', 'rd_min_tpm', 'min_profit_factor', 'min_win_rate',
@@ -22,12 +32,18 @@ def parse(parser, argv):
     """Come parser.parse_args, con il file di --config al posto delle opzioni. Aggiunge `kpi`, `forge` e `composition`."""
     args = parser.parse_args(argv)
     args.kpi, args.forge, args.composition = None, {}, {}
-    if args.config:
+    copying = args.backup_config or args.restore_config is not None
+    if args.config or copying:
         given = {a.dest for a in parser._actions
                  if any(t == o or t.startswith(o + '=') for t in argv for o in a.option_strings)}
+        if copying and given - {'config', 'backup_config', 'restore_config'}:
+            parser.error("--backup-config e --restore-config si combinano solo con --config")
         extra = given - ALONE_WITH_CONFIG
         if extra and not args.worker:
             parser.error(f"--config non si combina con altri parametri ({', '.join(sorted(extra))}): mettili nel file")
+    if copying:
+        return args                                  # il file non si legge: può essere proprio quello da sistemare
+    if args.config:
         try:
             apply(parser, args, read(args.config))
         except ValueError as e:
@@ -35,6 +51,59 @@ def parse(parser, argv):
     args.kpi = args.kpi or resolve_kpi()
     return args
 
+
+# --- copie del file di configurazione -----------------------------------------------------------------------------
+
+def backups(path):
+    """Le copie di `path`, dalla più vecchia alla più recente."""
+    folder = os.path.join(os.path.dirname(path), BACKUP_DIR)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    return [os.path.join(folder, n) for n in names if (m := BACKUP_NAME.fullmatch(n)) and m['stem'] == stem]
+
+
+def backup(path):
+    """Copia `path` in backup/<nome>_<data-ora di Roma>.yaml e restituisce il percorso della copia."""
+    if not os.path.isfile(path):
+        raise ValueError(f"{path} non esiste")
+    folder = os.path.join(os.path.dirname(path), BACKUP_DIR)
+    os.makedirs(folder, exist_ok=True)
+    stem, extension = os.path.splitext(os.path.basename(path))
+    while True:
+        copy = os.path.join(folder, f'{stem}_{local(now_ms()):%Y%m%d-%H%M%S}{extension}')
+        if not os.path.exists(copy):
+            shutil.copyfile(path, copy)
+            return copy
+        time.sleep(0.1)                              # due copie nello stesso secondo
+
+
+def restore(path, name):
+    """
+    Rimette al suo posto la copia `name` di `path`: il nome del file o solo la sua data-ora. Se il file attuale non è in
+    nessuna copia, prima lo salva. Restituisce (copia usata, copia del file attuale o None).
+    """
+    def content(p):
+        with open(p, 'rb') as f:
+            return f.read()
+
+    available = backups(path)
+    source = next((p for p in available if name in (os.path.basename(p), os.path.splitext(os.path.basename(p))[0],
+                                                    BACKUP_NAME.fullmatch(os.path.basename(p))['when'])), None)
+    if source is None:
+        raise ValueError(f"nessuna copia '{name}' di {os.path.basename(path)}. {listing(path)}")
+    saved = None
+    if os.path.exists(path) and content(path) not in map(content, available):
+        saved = backup(path)
+    shutil.copyfile(source, path)
+    return source, saved
+
+
+def listing(path):
+    names = [os.path.basename(p) for p in reversed(backups(path))]
+    return '\n  '.join(['Copie disponibili, dalla più recente:', *names]) if names else 'Non ci sono copie: --backup-config ne fa una'
+
+
+# --- lettura del file ---------------------------------------------------------------------------------------------
 
 def read(path):
     import yaml

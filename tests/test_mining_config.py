@@ -22,6 +22,64 @@ def parse(*argv):
     return mining_config.parse(mine_rules.build_parser(), list(argv))
 
 
+class ConfigCopies(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, 'mining.yaml')
+        self.write('fee: 0.001  # commento\n')
+
+    def write(self, text):
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def read(self):
+        with open(self.path, encoding='utf-8') as f:
+            return f.read()
+
+    def copies(self):
+        return [os.path.basename(p) for p in mining_config.backups(self.path)]
+
+    def run_with(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+            code = mine_rules.main(['--config', self.path, *argv])
+        return code, out.getvalue()
+
+    def test_copia_e_ripristino(self):
+        self.assertEqual(self.run_with('--backup-config')[0], 0)
+        (first,) = self.copies()
+        self.assertRegex(first, r'^mining_\d{8}-\d{6}\.yaml$')
+        self.write('rotto: [')                                       # funziona anche con un file illeggibile
+        code, text = self.run_with('--restore-config', first[7:-5])
+        self.assertEqual((code, self.read()), (0, 'fee: 0.001  # commento\n'))
+        self.assertIn('salvato in', text)                            # la versione rotta non era in nessuna copia
+        self.assertEqual(len(self.copies()), 2)
+        code, text = self.run_with('--restore-config', first)        # ora è già al sicuro: nessuna copia in più
+        self.assertEqual((code, 'salvato in' in text, len(self.copies())), (0, False, 2))
+        os.remove(self.path)
+        self.assertEqual((self.run_with('--restore-config', first)[0], os.path.exists(self.path)), (0, True))
+
+    def test_senza_nome_elenca_e_non_tocca_nulla(self):
+        self.assertIn('Non ci sono copie', self.run_with('--restore-config')[1])
+        self.run_with('--backup-config')
+        self.write('fee: 0.002\n')
+        code, text = self.run_with('--restore-config')
+        self.assertEqual((code, self.read()), (0, 'fee: 0.002\n'))
+        self.assertIn(self.copies()[0], text)
+
+    def test_errori(self):
+        self.run_with('--backup-config')
+        for name in ('20000101-000000', '../mining.yaml'):
+            code, text = self.run_with('--restore-config', name)
+            self.assertEqual(code, 1)
+            self.assertIn('nessuna copia', text)
+        os.remove(self.path)
+        self.assertEqual(self.run_with('--backup-config')[0], 1)
+        for argv in (['--backup-config', '--restore-config', 'x'], ['--backup-config', '--dry-run']):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                mine_rules.main(argv)
+
+
 class ConfigFile(unittest.TestCase):
     def config(self, text, *argv):
         with tempfile.TemporaryDirectory() as folder:

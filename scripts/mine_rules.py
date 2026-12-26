@@ -28,6 +28,8 @@ Con tutti i parametri, indicatori compresi, in un file (in alternativa alle opzi
     cp config/mining.example.yaml config/mining.yaml
     python -m scripts.mine_rules --config config/mining.yaml --list-kpi     # i nomi dei KPI, da usare nei lag
     python -m scripts.mine_rules --config config/mining.yaml
+    python -m scripts.mine_rules --backup-config                            # copia in config/backup/mining_<data-ora>.yaml
+    python -m scripts.mine_rules --restore-config 20260101-090000           # la rimette in config/mining.yaml
 
 Da CSV (colonne symbol;timeframe;open_time;open;high;low;close;volume, con righe 1d e 1h):
 
@@ -428,6 +430,11 @@ def build_parser():
     p.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--list-kpi', action='store_true',
                    help="stampa solo i nomi dei KPI che verrebbero costruiti, da usare in kpi.lags; non legge le candele")
+    copies = p.add_mutually_exclusive_group()
+    copies.add_argument('--backup-config', action='store_true',
+                        help="copia il file di configurazione (--config, o config/mining.yaml) in config/backup/")
+    copies.add_argument('--restore-config', nargs='?', const='', metavar='COPIA',
+                        help="rimette al suo posto una copia, indicata per nome o data-ora; senza nome le elenca")
     p.add_argument('--dry-run', action='store_true', help="legge e controlla i dati, senza lanciare forge")
     return p
 
@@ -473,9 +480,29 @@ def strip_symbols(argv):
     return out
 
 
+def copy_config(args):
+    path = os.path.abspath(args.config or mining_config.DEFAULT_CONFIG_FILE)
+    try:
+        if args.backup_config:
+            print(f"Copiato in {os.path.relpath(mining_config.backup(path))}")
+        elif not args.restore_config:
+            print(mining_config.listing(path))
+        else:
+            source, saved = mining_config.restore(path, args.restore_config)
+            if saved:
+                print(f"Il file attuale non era in nessuna copia: salvato in {os.path.relpath(saved)}")
+            print(f"{os.path.relpath(path)} ripristinato da {os.path.basename(source)}")
+    except (OSError, ValueError) as e:
+        print(f"Errore: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     args = mining_config.parse(build_parser(), argv)
+    if args.backup_config or args.restore_config is not None:
+        return copy_config(args)
     if args.list_kpi:
         print('\n'.join(lag_columns(args.kpi)))
         return 0
