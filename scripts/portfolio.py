@@ -179,11 +179,12 @@ def advantage(portfolio, name, others):
     fa da sola si divide sempre così: alone = covered + own (le sue operazioni nel portafoglio), e gain = own - displaced.
     """
     before, after = profile(portfolio, others), profile(portfolio, [*others, name])
-    alone = portfolio.operations([name])
+    alone, by_itself = portfolio.operations([name]), profile(portfolio, [name])
     mine = [r for r in after['operations'] if r['rule_id'] == name]
     out = {'before': before, 'after': after, 'alone': portfolio.total([name]), 'n_alone': len(alone), 'n_own': len(mine),
            'own': float(portfolio.equity(mine)[0][-1]), 'gain': after['total'] - before['total'],
-           'years': {y: v - before['years'][y] for y, v in after['years'].items()}, 'taken_by': {}}
+           'years': {y: v - before['years'][y] for y, v in after['years'].items()}, 'taken_by': {},
+           'years_alone': by_itself['years']}
     out['covered'], out['displaced'] = out['alone'] - out['own'], out['own'] - out['gain']
     entries = {r['entry_time'] for r in mine}
     rivals = [r for r in after['operations'] if r['symbol'] == portfolio.strategies[name]['ticker'] and r['rule_id'] != name]
@@ -289,11 +290,15 @@ def return_lines(portfolio, names, style):
             before = after
     scale = BAR_WIDTH / (max(max(alone, more) for own in rows.values() for _, alone, more in own) or 1.0)
     lines = ['', style.bold(f'Da dove vengono i {pct(whole)} del portafoglio'),
-             style.dim('█ guadagno in più   ░ farebbe anche questo, ma lo hanno già preso le strategie sopra'), '',
+             style.dim('█ guadagno in più   ░ farebbe anche questo, ma lo hanno già preso le strategie sopra'),
+             style.dim("L'ordine delle righe è per guadagno. Chi entra, se ne scattano più d'una, lo decide il walk-forward"), '',
              style.dim(f"{'':<{wide}}{'da sola':>9}{'già preso':>12}{'in più':>9}")]
     for t in sorted(rows, key=lambda t: -totals[t]):
         share = f', il {totals[t] / whole:.0%} del totale' if min(totals.values()) >= 0 and whole > 0 else ''
         lines.append(style.bold(f'{t}: {pct(totals[t])}') + share)
+        if len(tickers[t]) > 1:                          # come engine.best_signal
+            first = sorted(sorted(tickers[t]), key=lambda n: -portfolio.strategies[n]['walk_forward_expectancy'])
+            lines.append(style.dim(f"  se scattano insieme passa la prima fra: {' > '.join(first)}"))
         for n, alone, more in rows[t]:
             full = max(0, round(more * scale))
             taken = max(0, round(max(alone, 0.0) * scale) - full)
@@ -340,7 +345,10 @@ def advantage_table(portfolio, names, style, explained=()):
     years = list(found[names[0]]['years'])
     wide = max(map(len, names)) + 2
     lines = ['', style.bold('Quali strategie portano vantaggio?'),
-             style.dim('ognuna come se fosse la nuova, aggiunta a tutte le altre'),
+             style.dim('ognuna come se fosse la nuova, aggiunta a tutte le altre. Gli anni dicono quanto aggiunge al portafoglio, '
+                       'non quanto\nrende: una strategia che guadagna può avere un anno negativo, se prende il posto di altre che '
+                       'avrebbero reso di più'),
+             style.dim(' ' * (wide + 45) + '  │' + 'aggiunge, per anno'.center(6 * len(years)) + '  │'),
              style.dim(f"{'':<{wide}}{'da sola':>8}{'aggiunge':>10}{'discesa':>13}{'tot/disc':>14}  │"
                        + ''.join(f'{y:>6}' for y in years) + '  │ vantaggio?')]
     order = {'sì': 0, 'incerto': 1, 'no': 2}
@@ -380,7 +388,9 @@ def advantage_text(portfolio, name, a, style):
             f"  {VERDICTS[a['why']]}",
             f"  guadagno   {pct(before['total'])} → {pct(after['total'])}  ({pct(a['gain'])}, "
             f"{pct(per_year(portfolio, a['gain']))} all'anno)",
-            '  per anno   ' + ' · '.join(f'{y} {pct(v)}' for y, v in a['years'].items())
+            '  per anno   ' + ' ' * 10 + ''.join(f'{y:>7}' for y in a['years']),
+            '    da sola  ' + ' ' * 10 + ''.join(f'{pct(v):>7}' for v in a['years_alone'].values()),
+            '    aggiunge ' + ' ' * 10 + ''.join(f'{pct(v):>7}' for v in a['years'].values())
             + f"  (aggiunge in {a['good_years']} su {len(a['years'])})",
             f"  rischio    discesa {before['drawdown']:.0%} → {after['drawdown']:.0%} · totale/discesa "
             f"{ratio_text(before)} → {ratio_text(after)}",
