@@ -119,7 +119,7 @@ class Profile(Base):
         self.assertAlmostEqual(p.drawdown(names), portfolio.profile(p, names)['drawdown'])
         text = '\n'.join(portfolio.return_lines(p, names, Style(False)))
         self.assertIn('Da dove vengono i +35% del portafoglio', text)
-        self.assertRegex(text, r'AAA: \+30%, il 86% del totale\n  B +\+30% +- +\+30% +█{28}\n  A +\+20% +-20% +\+0% +░{19}\n')
+        self.assertRegex(text, r'AAA: \+30%, il 86% del totale\n  se .* passa la prima fra: A > B\n  B +\+30% +- +\+30% +█{28}\n  A +\+20% +-20% +\+0% +░{19}\n')
         self.assertRegex(text, r'BBB: \+5%, il 14% del totale\n  C +\+5% +- +\+5%')
         text = '\n'.join(portfolio.cascade_lines(p, names, Style(False), 'totale'))
         self.assertRegex(text, r'B +30% +\+30% +30% .*\nC +5% +\+5% +35% .*\nA +20% +\+0% +35%.*\nportafoglio +35%')

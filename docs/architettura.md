@@ -130,6 +130,9 @@ quelle, e per ognuna calcola i soli indicatori della sua ricetta: aggiungerne un
 titolo, stesse precedenze e scadenze. Mostra rendimento, discesa e capitale impegnato, la composizione a cascata di rendimento e
 discesa e come cambierebbe il profilo aggiungendo o togliendo una regola.
 
+Quando più strategie dello stesso titolo scattano lo stesso giorno, il servizio propone solo quella con il walk-forward più
+alto (`engine.best_signal`). Vale fra le strategie di un titolo: quelle di titoli diversi non si influenzano.
+
 Criteri per entrare nel catalogo: almeno 20 trade fuori campione, expectancy positiva al netto delle fee, non
 duplicata. In più, nell'holdout rigiocato con una operazione alla volta: rendimento medio positivo e almeno 10 operazioni.
 Chi non passa resta nel report ma non entra nel catalogo.

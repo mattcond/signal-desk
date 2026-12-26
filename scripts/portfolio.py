@@ -290,11 +290,15 @@ def return_lines(portfolio, names, style):
             before = after
     scale = BAR_WIDTH / (max(max(alone, more) for own in rows.values() for _, alone, more in own) or 1.0)
     lines = ['', style.bold(f'Da dove vengono i {pct(whole)} del portafoglio'),
-             style.dim('█ guadagno in più   ░ farebbe anche questo, ma lo hanno già preso le strategie sopra'), '',
+             style.dim('█ guadagno in più   ░ farebbe anche questo, ma lo hanno già preso le strategie sopra'),
+             style.dim("L'ordine delle righe è per guadagno. Chi entra, se ne scattano più d'una, lo decide il walk-forward"), '',
              style.dim(f"{'':<{wide}}{'da sola':>9}{'già preso':>12}{'in più':>9}")]
     for t in sorted(rows, key=lambda t: -totals[t]):
         share = f', il {totals[t] / whole:.0%} del totale' if min(totals.values()) >= 0 and whole > 0 else ''
         lines.append(style.bold(f'{t}: {pct(totals[t])}') + share)
+        if len(tickers[t]) > 1:                          # come engine.best_signal
+            first = sorted(sorted(tickers[t]), key=lambda n: -portfolio.strategies[n]['walk_forward_expectancy'])
+            lines.append(style.dim(f"  se scattano insieme passa la prima fra: {' > '.join(first)}"))
         for n, alone, more in rows[t]:
             full = max(0, round(more * scale))
             taken = max(0, round(max(alone, 0.0) * scale) - full)
