@@ -44,6 +44,11 @@ def read_parameters(name, strategies_dir=STRATEGIES_DIR):
     return {**DEFAULTS, **content, 'extracted_as': content.get('extracted_as') or content.get('alpha_id'), 'name': name}
 
 
+# Versioni di forgedge le cui strategie danno gli stessi segnali con quella installata: si aggiungono solo dopo averlo
+# verificato, confrontando KPI Table, segnali e operazioni delle strategie attive.
+SAME_SIGNALS = {'0.4.2': ('0.4.1',)}
+
+
 def read_recipe(path):
     from forgedge.deployment import KpiRecipe
     with open(path, encoding='utf-8') as f:
@@ -57,8 +62,9 @@ def read_strategy(name, strategies_dir=STRATEGIES_DIR):
     """Una strategia completa: i parametri più `candidate` (l'evento) e `recipe` (gli indicatori)."""
     import forgedge
     strategy = read_parameters(name, strategies_dir)
-    if strategy['forgedge'] not in (None, forgedge.__version__):         # l'evento salvato non è garantito
-        raise ValueError(f"estratta con forgedge {strategy['forgedge']}, qui c'è {forgedge.__version__}")
+    here = forgedge.__version__
+    if strategy['forgedge'] not in (None, here, *SAME_SIGNALS.get(here, ())):   # l'evento salvato non è garantito
+        raise ValueError(f"estratta con forgedge {strategy['forgedge']}, qui c'è {here}")
     path = os.path.join(strategies_dir, name)
     for extension in ('.pkl', '.kpi_recipe.json'):
         if not os.path.exists(path + extension):

@@ -109,6 +109,16 @@ class KpiTable(unittest.TestCase):
             self.assertEqual(mine_rules.main(['--config', EXAMPLE, '--list-kpi']), 0)
         self.assertEqual(out.getvalue().split(), data.lag_columns())
 
+    def test_indicatori_sulla_geometria_della_candela(self):
+        kpi = data.resolve_kpi({'indicators': {'moving_average': {'periods': [3], 'columns': ['close', 'body_abs']}},
+                                'lags': [{'columns': ['body_abs_sma_03'], 'periods': [1]}]})
+        table = data.build_kpi(self.candles, kpi)
+        self.assertTrue({'body_abs', 'body_abs_sma_03', 'body_abs_sma_03_prev_01'} <= set(table))
+        self.assertIn('body_abs_sma_03', data.lag_columns(kpi))
+        self.assertNotIn('body_abs', data.lag_columns())                 # solo se richiesta
+        with self.assertRaisesRegex(ValueError, 'atr: columns fra open, high, low, close, volume$'):
+            data.resolve_kpi({'indicators': {'atr': {'columns': ['body']}}})       # forgedge la salterebbe
+
     def test_colonna_di_lag_inesistente(self):
         with self.assertRaisesRegex(ValueError, 'colonne inesistenti: pippo'):
             data.build_kpi(self.candles, data.resolve_kpi({'lags': [{'columns': ['pippo'], 'periods': [1]}]}))

@@ -119,3 +119,6 @@ uv pip compile pyproject.toml --python-version 3.12 --universal --upgrade -o req
 ```
 
 Le dipendenze si dichiarano in `pyproject.toml`; `requirements.txt` ne fissa le versioni e lo genera uv.
+
+Con una versione nuova di forgedge le strategie estratte con la precedente vengono saltate, finché non si verifica che
+diano gli stessi segnali e non la si aggiunge a `SAME_SIGNALS` in `signal_desk/catalog.py`.
