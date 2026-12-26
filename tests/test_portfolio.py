@@ -164,6 +164,7 @@ class Advantage(Base):
         text = '\n'.join(portfolio.advantage_text(p, 'N', a, Style(False)))
         self.assertIn('N su AAA: porta vantaggio? no: arriva tardi', text)
         self.assertRegex(text, r'-20%  con AAA già occupato da altre \(B 2\)')
+        self.assertRegex(text, r'da sola +\+20%\n +aggiunge +\+0%  \(aggiunge in 0 su 1\)')      # rende, ma non qui
 
     def test_toglie_il_posto(self):
         # N entra il giorno prima e occupa il titolo quando B avrebbe guadagnato lo stesso
