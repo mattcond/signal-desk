@@ -49,8 +49,7 @@ docker compose exec signal_desk python -m scripts.mine_rules --config config/min
 ```
 
 Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, che da riga di comando non si possono
-cambiare. Con `--config` si può aggiungere solo `--dry-run`, che controlla file e candele. Gli indicatori usati finiscono
-nel manifest delle regole e il servizio calcola gli stessi.
+cambiare. Con `--config` si può aggiungere solo `--dry-run`, che controlla file e candele.
 
 Senza Docker, per esempio da un altro computer, `uv` non legge `.env` da solo e va indicato:
 
@@ -76,12 +75,25 @@ Gli stessi dati sono nei file:
 - `reports/<run>/<simbolo>/limits.csv`: lo stesso replay con al massimo 1, 2, 3 e infinite operazioni insieme. Serve a
   scegliere `MAX_PER_SYMBOL` in `.env`; `tot` e `dd` sono in multipli dell'importo di una operazione, `max_open` è
   quante ne servono insieme.
-- `rules/<run>/<simbolo>/manifest.yaml`: il catalogo. Per usare una regola mettere `enabled: true`; per smettere, `false`.
-  Vale dal giro successivo, senza riavvii. Le operazioni già aperte non cambiano. Contiene solo le regole positive e con
-  almeno 10 operazioni nell'holdout (`--min-holdout-trades`; `--no-holdout-filter` per averle tutte): le altre restano in
-  `rules.csv`, con `exported` falso. È un veto, non una garanzia.
+- `rules/<run>/<simbolo>/`: il catalogo dell'estrazione. Contiene solo le regole positive e con almeno 10 operazioni
+  nell'holdout (`--min-holdout-trades`; `--no-holdout-filter` per averle tutte): le altre restano in `rules.csv`, con
+  `exported` falso. È un veto, non una garanzia.
 
-I pickle in `rules/` eseguono codice quando vengono letti: usare solo cataloghi estratti da te.
+**Le strategie attive** sono quelle nella cartella `strategies/`, tre file ciascuna: l'evento (`.pkl`), i parametri
+(`.yaml`) e i soli indicatori che le servono (`.kpi_recipe.json`). Il servizio legge solo questa cartella.
+
+```bash
+docker compose exec signal_desk python -m scripts.activate <run> 15293 --name SUI-3    # attiva una regola
+docker compose exec signal_desk python -m scripts.activate                             # elenco, in ordine di precedenza
+```
+
+- Per spegnerne una, togliere i suoi tre file dalla cartella. Vale dal giro successivo, senza riavvii, e le operazioni
+  già aperte non cambiano.
+- Ogni strategia calcola i propri indicatori: aggiungerne una non richiede di modificare le altre.
+- Si possono anche copiare a mano i tre file scritti da forgedge, con lo stesso nome. Senza `walk_forward_expectancy` nel
+  `.yaml`, la strategia cede la precedenza alle altre dello stesso titolo.
+
+I `.pkl` eseguono codice quando vengono letti: usare solo regole estratte da te.
 
 **Ogni giorno: nulla da lanciare.** Il messaggio arriva alle 8:05, anche quando non ci sono segnali. Se non arriva,
 qualcosa è fermo. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i

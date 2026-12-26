@@ -4,7 +4,6 @@ Le decisioni del giro quotidiano (`evaluate`) e dei tasti (`act`).
 `store` è la tabella delle operazioni, `source` legge le candele: nei test si sostituiscono con versioni in memoria.
 """
 
-import json
 import logging
 import os
 from collections import Counter
@@ -19,7 +18,7 @@ MAX_GAP_FRACTION = 0.01
 class Source:
     candles = staticmethod(data.read_candles)
     symbols = staticmethod(data.list_symbols)
-    kpi = staticmethod(data.build_kpi)
+    kpi = staticmethod(data.recipe_table)
 
 
 def expiry(fill_time, target_h):
@@ -98,25 +97,24 @@ def last_price(source, symbol, now):
     return float(hours['close'].iloc[-1])
 
 
-def best_signal(symbol, rules, source, now):
-    """La regola attiva sull'ultima candela 1d con la migliore expectancy fuori campione, come riga da inserire."""
-    tables, active = {}, []
-    for rule in rules:
-        key = json.dumps([rule['data_first'], rule['kpi']], sort_keys=True)
-        if key not in tables:
-            tables[key] = source.kpi(daily_candles(source, symbol, rule['data_first'], now), rule['kpi'])
-        if data.signal_of(rule['candidate'], tables[key])[-1]:
-            active.append((rule, tables[key]))
+def best_signal(symbol, strategies, source, now):
+    """La strategia attiva sull'ultima candela 1d con la migliore expectancy fuori campione, come riga da inserire."""
+    daily = daily_candles(source, symbol, 0, now)
+    active = []
+    for strategy in strategies:
+        kpi = source.kpi(daily, strategy['recipe'])      # ognuna calcola solo i propri indicatori
+        if data.signal_of(strategy['candidate'], kpi)[-1]:
+            active.append((strategy, kpi))
     if not active:
         return None
-    rule, kpi = max(active, key=lambda a: a[0]['walk_forward']['expectancy'])
-    bar_time = int(kpi['open_time'].iloc[-1])
+    rule, kpi = max(active, key=lambda a: a[0]['walk_forward_expectancy'])
+    bar_time = int(daily['open_time'].iloc[-1])
     mode, entry, deadline = 'market', last_price(source, symbol, now), None
     limit = float(kpi[rule['buy_price_anchor']].iloc[-1]) * (1.0 - rule['buy_drop_pct'])
     if rule['entry_mode'] == 'limit' and entry > limit:       # se il prezzo è già sotto il limite si compra a mercato
         mode, entry = 'limit', limit
         deadline = run_time_ms(bar_time + DAY_MS * (1 + rule['buy_delay_bar']))
-    return {'symbol': symbol, 'rule_id': rule['alpha_id'], 'bar_time': bar_time, 'state': 'PROPOSTA',
+    return {'symbol': symbol, 'rule_id': rule['name'], 'bar_time': bar_time, 'state': 'PROPOSTA',
             'entry_mode': mode, 'entry_price': entry, 'entry_time': now, 'entry_deadline': deadline,
             'target_price': entry * (1.0 + rule['sell_pct']), 'target_h': rule['target_h'],
             'expires_at': expiry(now, rule['target_h']), 'checked_from': now, 'fee': rule['fee']}
@@ -161,7 +159,7 @@ def evaluate(store, source, catalog, now):
             notes.append(f"{symbol}: errore nella valutazione ({type(e).__name__}). Saltato")
 
     if not rules:
-        notes.append("Nessuna regola abilitata nel catalogo")
+        notes.append("Nessuna strategia attiva")
 
     out = [messages.header(now, len(proposals), len(current), notes), *reviews, *proposals]
     if local(now).weekday() == 0:

@@ -13,8 +13,8 @@ Per ogni simbolo:
 5. rigioca ogni regola tenuta come si opererà davvero: acquisto alle 8 di Roma, limite di vendita subito attivo;
 6. scrive il report di tutte in <reports-dir>/<run-id>/<simbolo>/ e il catalogo in <rules-dir>/<run-id>/<simbolo>/.
    Nel catalogo entrano solo le regole che nell'holdout, rigiocate con una operazione alla volta, sono positive e
-   hanno almeno --min-holdout-trades operazioni (--no-holdout-filter per averle tutte). Nascono con `enabled: false`:
-   le abiliti tu.
+   hanno almeno --min-holdout-trades operazioni (--no-holdout-filter per averle tutte). Per
+   usarne una: scripts.activate.
 
 Non scrive nel database e non chiama l'exchange.
 
@@ -308,7 +308,7 @@ def compare_rule(row, kpi, hourly, cut, args):
 
 def manifest_rule(row, numbers):
     params = row['rule'].params
-    return {'alpha_id': row['alpha_id'], 'enabled': False, 'expression': row['rule'].expression,
+    return {'alpha_id': row['alpha_id'], 'expression': row['rule'].expression,
             'direction': params.direction, 'entry_mode': params.buy_type,
             'buy_drop_pct': float(params.buy_drop_pct), 'buy_delay_bar': int(params.buy_delay_bar),
             'buy_price_anchor': params.buy_price_anchor, 'sell_pct': float(params.sell_pct),

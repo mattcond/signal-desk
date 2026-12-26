@@ -17,7 +17,7 @@ Principio: **keep simple BUT smart** (vedi `CLAUDE.md`).
 ### Ogni 3 mesi: estrazione
 1. Un comando sul server, nel container di `signal_desk`, fa girare forge sulle candele.
 2. Il report mostra per ogni regola i risultati fuori campione e il replay "come si opera" (vedi Fase 0).
-3. L'utente abilita le regole che lo convincono. Le operazioni già aperte restano con la loro regola.
+3. L'utente attiva le regole che lo convincono (`scripts.activate`), che finiscono nella cartella `strategies/`. Le operazioni già aperte restano con la loro regola.
 
 ### Ogni giorno alle 8:05 (Europe/Rome)
 1. n8n chiama `signal_desk`.
@@ -65,7 +65,7 @@ I prezzi registrati sono **teorici**: misurano la regola, non il saldo del conto
 flowchart LR
     C[(candele 1d e 1h)] --> SD
     S[(simboli)] --> SD
-    R[regole abilitate<br/>cartella] --> SD
+    R[strategie attive<br/>strategies/] --> SD
     N8N[n8n] -->|"ogni mattina /evaluate"| SD[signal_desk]
     SD <--> P[(positions)]
     N8N -->|messaggi| TG[Telegram]
@@ -98,7 +98,7 @@ tabelle sorgente. **Una tabella**, `positions`, una riga per operazione:
 | `exit_price`, `exit_time` | uscita |
 
 Gli istanti sono in millisecondi UTC, come nelle candele. La riga contiene tutto ciò che serve a chiudere l'operazione:
-cambiare catalogo non tocca quelle aperte.
+cambiare le strategie non tocca quelle aperte.
 
 ### Servizio
 | Endpoint | Uso |
@@ -120,10 +120,13 @@ dell'utente. Usa solo connessioni in uscita, quindi non serve esporre nulla né 
 `scripts/mine_rules.py` (uso nel README):
 - discovery fino al 2025, verifica sul 2026;
 - solo long, `target_hit_col="high"`;
-- catalogo per simbolo: evento e parametri di ogni regola, più un `manifest.yaml` con versione di forgedge, statistiche
-  e il flag di abilitazione.
+- catalogo per simbolo: evento e parametri di ogni regola, più un `manifest.yaml` con versione di forgedge e
+  statistiche.
 
-Criteri per abilitare una regola: almeno 20 trade fuori campione, expectancy positiva al netto delle fee, non
+Le strategie attive stanno in `strategies/`, tre file ciascuna: evento, parametri e ricetta KPI. Il servizio legge solo
+quelle, e per ognuna calcola i soli indicatori della sua ricetta: aggiungerne una non tocca le altre.
+
+Criteri per entrare nel catalogo: almeno 20 trade fuori campione, expectancy positiva al netto delle fee, non
 duplicata. In più, nell'holdout rigiocato con una operazione alla volta: rendimento medio positivo e almeno 10 operazioni.
 Chi non passa resta nel report ma non entra nel catalogo.
 
