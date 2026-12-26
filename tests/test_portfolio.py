@@ -121,7 +121,9 @@ class Profile(Base):
         self.assertIn('Da dove vengono i +35% del portafoglio', text)
         self.assertRegex(text, r'AAA: \+30%, il 86% del totale\n  B +\+30% +- +\+30% +█{28}\n  A +\+20% +-20% +\+0% +░{19}\n')
         self.assertRegex(text, r'BBB: \+5%, il 14% del totale\n  C +\+5% +- +\+5%')
-        text = '\n'.join(portfolio.drawdown_lines(p, names, Style(False)))
+        text = '\n'.join(portfolio.cascade_lines(p, names, Style(False), 'totale'))
+        self.assertRegex(text, r'B +30% +\+30% +30% .*\nC +5% +\+5% +35% .*\nA +20% +\+0% +35%.*\nportafoglio +35%')
+        text = '\n'.join(portfolio.cascade_lines(p, names, Style(False), 'discesa'))
         self.assertRegex(text, r'Da dove viene la discesa massima(.*\n)+C +5% +\+5% +5%')
 
     def test_un_titolo_in_perdita_non_ha_quote(self):
@@ -196,7 +198,7 @@ class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Da dove vengono i', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
+        for expected in ('Da dove vengono i', 'Come si arriva al totale', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
         self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine

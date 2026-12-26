@@ -304,23 +304,27 @@ def return_lines(portfolio, names, style):
     return lines[:-1]
 
 
-def drawdown_lines(portfolio, names, style):
-    """La discesa massima, una strategia alla volta. Qui contano tutti i titoli: le perdite si sommano o si compensano."""
-    steps = cascade(names, portfolio.drawdown)
+def cascade_lines(portfolio, names, style, what):
+    """La cascata di tutto il portafoglio, una strategia alla volta: `what` è 'totale' o 'discesa'."""
+    value = portfolio.total if what == 'totale' else portfolio.drawdown
+    title, legend, good = {
+        'totale': ('Come si arriva al totale', '█ lo aumenta   ░ lo riduce', 1),
+        'discesa': ('Da dove viene la discesa massima',
+                    '█ la aumenta   ░ la riduce, perché non perde insieme alle strategie sopra', -1)}[what]
+    steps = cascade(names, value)
     wide = max(len('portafoglio'), *map(len, names)) + 2
-    high = max(v for _, v in steps)
-    lines = ['', style.bold('Da dove viene la discesa massima'),
-             style.dim('█ la aumenta   ░ la riduce, perché non perde insieme alle strategie sopra'), '',
-             style.dim(f"{'':<{wide}}{'da sola':>9}{'in più':>9}{'discesa':>10}")]
+    levels = [0.0, *(v for _, v in steps)]
+    low, high = min(levels), max(levels)
+    lines = ['', style.bold(title), style.dim(legend), '', style.dim(f"{'':<{wide}}{'da sola':>9}{'in più':>9}{what:>10}")]
     before = 0.0
     for n, after in steps:
         change = round(after, 2) - round(before, 2)
         more = pct(change).rjust(9)
         if abs(change) >= 0.005:
-            more = style('31' if change > 0 else '32', more)
-        lines.append(f'{n:<{wide}}{portfolio.drawdown([n]):>9.0%}{more}{after:>10.0%}   {bar(before, after, 0.0, high)}'.rstrip())
+            more = style('32' if change * good > 0 else '31', more)
+        lines.append(f'{n:<{wide}}{value([n]):>9.0%}{more}{after:>10.0%}   {bar(before, after, low, high)}'.rstrip())
         before = after
-    return lines + [f"{'portafoglio':<{wide}}{'':>18}{before:>10.0%}   {bar(0.0, before, 0.0, high)}".rstrip()]
+    return lines + [f"{'portafoglio':<{wide}}{'':>18}{before:>10.0%}   {bar(0.0, before, low, high)}".rstrip()]
 
 
 def ratio_text(p):
@@ -394,7 +398,8 @@ def detail_lines(portfolio, names, whole, style, width, explained=()):
                 if whole['max_open'] else '')]
     if len(names) > 1:
         lines += advantage_table(portfolio, names, style, explained) \
-            + return_lines(portfolio, names, style) + drawdown_lines(portfolio, names, style)
+            + return_lines(portfolio, names, style) + cascade_lines(portfolio, names, style, 'totale') \
+            + cascade_lines(portfolio, names, style, 'discesa')
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]
