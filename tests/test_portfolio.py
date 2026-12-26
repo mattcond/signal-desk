@@ -104,6 +104,24 @@ class Profile(Base):
         self.assertEqual((day, list(parts)), ('2026-02-02', ['B']))
         self.assertAlmostEqual(change, -0.05)
 
+    def test_cascata(self):
+        # A e B sullo stesso titolo: B guadagna di più da sola, ma A copre quasi le stesse occasioni
+        up = lambda day: {START + day * DAY: {'high': 111.0}}
+        moves = {'AAA': {**up(4), **up(12), **up(22)}, 'BBB': {START + 35 * DAY: {'da qui': 95.0}, **up(9)}}
+        p = self.build([strategy('A', 2, 10), strategy('B', 2, 10, 20), strategy('C', 7, 33, ticker='BBB')], moves)
+        steps = portfolio.waterfall(p, ['A', 'B', 'C'])
+        self.assertEqual([name for name, _ in steps], ['B', 'C', 'A'])
+        for (_, after), expected in zip(steps, (0.30, 0.35, 0.35)):
+            self.assertAlmostEqual(after['total'], expected)
+        self.assertAlmostEqual(steps[-1][1]['total'], portfolio.profile(p, ['A', 'B', 'C'])['total'])
+        text = '\n'.join(portfolio.waterfall_lines(p, ['A', 'B', 'C'], Style(False)))
+        self.assertRegex(text, r'A +\+20% +\+0% +\+35%')
+
+    def test_barra(self):
+        with mock.patch.object(portfolio, 'BAR_WIDTH', 10):
+            self.assertEqual([portfolio.bar(a, b, 0.0, 1.0) for a, b in ((0, 0.5), (0.5, 1), (1, 0.7), (1, 1.001), (1, 1))],
+                             ['█████     ', '     █████', '       ░░░', '         █', '          '])
+
     def test_segnali_in_comune(self):
         p = self.build([strategy('A', 5, 20), strategy('B', 6, 30, 40, 50, ticker='BBB'), strategy('C')])
         self.assertEqual((portfolio.overlap(p, 'A', 'B'), portfolio.overlap(p, 'B', 'A')), (0.5, 0.25))
@@ -114,7 +132,7 @@ class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Contributo di ogni strategia', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
+        for expected in ('Come si compone il rendimento', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False))
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')

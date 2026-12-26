@@ -1,7 +1,7 @@
 """
 Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rigiocato insieme con il motore del servizio.
 
-    python -m scripts.portfolio                                  # profilo, contributo di ogni strategia, sovrapposizioni
+    python -m scripts.portfolio                                  # profilo, composizione del rendimento, sovrapposizioni
     python -m scripts.portfolio --add ID:15293 --add ID:9472     # come cambierebbe con queste regole di un'estrazione
     python -m scripts.portfolio --add cartella/NOME              # o con i tre file di una regola
     python -m scripts.portfolio --without SUI-1                  # come sarebbe senza
@@ -28,6 +28,7 @@ from signal_desk.clock import DAY_MS, day_start, local, run_time_ms
 from signal_desk.data import read_candles
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BAR_WIDTH = 28
 NEAR_DAYS = 1                # due segnali a un giorno di distanza sono lo stesso momento di mercato
 
 
@@ -124,6 +125,23 @@ def profile(portfolio, names):
             'years': period_changes(portfolio, value, '%Y')}
 
 
+def waterfall(portfolio, names):
+    """
+    Il portafoglio costruito un gradino alla volta: [(strategia, profilo dopo averla aggiunta)]. A ogni gradino entra
+    quella che fa crescere di più il totale, dato chi c'è già: la somma dei gradini è il totale del portafoglio.
+    """
+    def total(group):
+        return portfolio.equity(portfolio.operations(group))[0][-1]
+
+    steps, inside, left = [], [], sorted(names)
+    while left:
+        best = max(left, key=lambda n: total(inside + [n]))
+        inside.append(best)
+        left.remove(best)
+        steps.append((best, profile(portfolio, inside)))
+    return steps
+
+
 def overlap(portfolio, a, b):
     """Quota dei segnali di `a` che ha un segnale di `b` entro NEAR_DAYS, nel periodo."""
     def days(name):
@@ -182,21 +200,36 @@ def years_lines(rows, style):
         f"{name:<{max(wide, 10)}}" + ''.join(style.signed(p['years'][y], 9, 0) for y in years) for name, p in rows]
 
 
-def contributions(portfolio, names, whole, style):
-    wide = max(map(len, names)) + 2
-    lines = ['', style.bold('Contributo di ogni strategia'),
-             style.dim(f"{'':<{wide}}{'op.':>5}{'media':>8}{'peggiore':>10}{'porta':>8}  │ {'senza: totale':>13}"
-                       f"{'discesa':>9}{'tot/disc':>10}")]
-    for name in names:
-        own = [net(r) for r in whole['operations'] if r['rule_id'] == name and net(r) is not None]
-        without = profile(portfolio, [n for n in names if n != name])
-        ratio = f"{without['total'] / without['drawdown']:.1f}" if without['drawdown'] > 1e-9 else '-'
-        lines.append(f"{name:<{wide}}{len(own):>5}{style.signed(float(np.mean(own)) if own else None, 8)}"
-                     f"{style.signed(min(own) if own else None, 10)}{pct(sum(own)):>8}  │ {pct(without['total']):>13}"
-                     f"{without['drawdown']:>9.0%}{ratio:>10}")
-    lines.append(style.dim('"porta": guadagno delle sue operazioni nel portafoglio. "senza": il portafoglio togliendola, '
-                           'con le altre che prendono il suo posto'))
-    return lines
+def bar(before, after, low, high):
+    """Il gradino da `before` ad `after` su una scala da `low` a `high`, in BAR_WIDTH caratteri."""
+    scale = BAR_WIDTH / ((high - low) or 1.0)
+    a, b = sorted(round((v - low) * scale) for v in (before, after))
+    b = max(b, a + 1) if abs(after - before) > 1e-9 else b      # un contributo piccolo resta visibile
+    a = min(a, BAR_WIDTH - 1) if b > a else a
+    return (' ' * a + ('█' if after >= before else '░') * (min(b, BAR_WIDTH) - a)).ljust(BAR_WIDTH)
+
+
+def waterfall_lines(portfolio, names, style):
+    steps = waterfall(portfolio, names)
+    wide = max(len('portafoglio'), *map(len, names)) + 2
+    levels = [0.0, *(p['total'] for _, p in steps)]
+    low, high = min(levels), max(levels)
+    lines = ['', style.bold('Come si compone il rendimento'),
+             style.dim(f"{'':<{wide}}{'da sola':>9}{'aggiunge':>10}{'totale':>8}  {'':<{BAR_WIDTH}}{'discesa':>9}"
+                       f"{'variaz.':>9}{'tot/disc':>10}")]
+    before = {'total': 0.0, 'drawdown': 0.0}
+    for name, p in steps:
+        alone = profile(portfolio, [name])['total']
+        ratio = f"{p['total'] / p['drawdown']:.1f}" if p['drawdown'] > 1e-9 else '-'
+        lines.append(f"{name:<{wide}}{pct(alone):>9}{style.signed(p['total'] - before['total'], 10, 0)}{pct(p['total']):>8}  "
+                     f"{bar(before['total'], p['total'], low, high)}{p['drawdown']:>9.0%}"
+                     f"{pct(p['drawdown'] - before['drawdown']):>9}{ratio:>10}")
+        before = p
+    lines.append(f"{'portafoglio':<{wide}}{'':>9}{'':>10}{pct(before['total']):>8}  {bar(0.0, before['total'], low, high)}"
+                 f"{before['drawdown']:>9.0%}")
+    return lines + [style.dim('A ogni gradino entra la strategia che aggiunge di più a quelle già presenti. "da sola" è il '
+                              'suo totale\nsenza le altre: se è molto più alto di "aggiunge", le altre coprono già le sue '
+                              'occasioni')]
 
 
 def overlaps(portfolio, names, style):
@@ -217,7 +250,7 @@ def main_text(portfolio, names, style, width):
              f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
              f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme"]
     if len(names) > 1:
-        lines += contributions(portfolio, names, whole, style) + overlaps(portfolio, names, style)
+        lines += waterfall_lines(portfolio, names, style) + overlaps(portfolio, names, style)
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]
