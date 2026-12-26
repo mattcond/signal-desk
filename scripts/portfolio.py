@@ -1,7 +1,7 @@
 """
 Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rigiocato insieme con il motore del servizio.
 
-    python -m scripts.portfolio                                  # profilo, composizione del rendimento, sovrapposizioni
+    python -m scripts.portfolio                                  # profilo, composizione, sovrapposizioni
     python -m scripts.portfolio --add ID:15293 --add ID:9472     # come cambierebbe con queste regole di un'estrazione
     python -m scripts.portfolio --add cartella/NOME              # o con i tre file di una regola
     python -m scripts.portfolio --without SUI-1                  # come sarebbe senza
@@ -13,6 +13,8 @@ ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee compr
 """
 
 import argparse
+import itertools
+import math
 import os
 import pickle
 import shutil
@@ -29,6 +31,8 @@ from signal_desk.data import read_candles
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAR_WIDTH = 28
+EXACT_UP_TO = 12             # strategie per cui si provano tutte le combinazioni; oltre, SAMPLED_ORDERS ordini a caso
+SAMPLED_ORDERS = 500
 NEAR_DAYS = 1                # due segnali a un giorno di distanza sono lo stesso momento di mercato
 
 
@@ -72,7 +76,7 @@ class Portfolio:
         self.runs = np.array([run_time_ms(d) + simulation.RUN_DELAY_MS
                               for d in range(self.start + DAY_MS, day_start(self.end) + 2 * DAY_MS, DAY_MS)])
         self.prices = {s: m.price_at(self.runs) for s, m in self.markets.items()}
-        self.cache = {}
+        self.cache, self.curves = {}, {}
 
     def operations(self, names):
         """Le operazioni del portafoglio formato da `names`."""
@@ -84,6 +88,23 @@ class Portfolio:
             out += self.cache.get(own, [])
         return sorted(out, key=lambda r: r['entry_time'])
 
+    def curve(self, names):
+        """La curva del guadagno del portafoglio formato da `names`: la somma di quelle dei suoi titoli."""
+        out = np.zeros(len(self.runs))
+        for symbol in self.markets:
+            own = tuple(sorted(n for n in names if self.strategies[n]['ticker'] == symbol))
+            if own:
+                if own not in self.curves:
+                    self.curves[own] = self.equity(self.operations(own))[0]
+                out = out + self.curves[own]
+        return out
+
+    def total(self, names):
+        return float(self.curve(names)[-1])
+
+    def drawdown(self, names):
+        return drawdown(self.curve(names))
+
     def equity(self, operations):
         """Guadagno accumulato a ogni giro, con le operazioni aperte al prezzo del momento, e quante sono aperte."""
         value, is_open = np.zeros(len(self.runs)), np.zeros(len(self.runs), int)
@@ -94,6 +115,11 @@ class Portfolio:
             value[self.runs >= end] += net(r) or 0.0
             is_open += held
         return value, is_open
+
+
+def drawdown(value):
+    """La massima discesa di una curva dal suo punto più alto, partendo da zero."""
+    return float((np.maximum.accumulate(np.maximum(value, 0)) - value).max())
 
 
 def net(r):
@@ -119,27 +145,52 @@ def profile(portfolio, names):
     return {'operations': operations, 'value': value, 'n': len(nets), 'total': float(value[-1]),
             'mean': float(nets.mean()) if len(nets) else None, 'win': float((nets > 0).mean()) if len(nets) else None,
             'worst': float(nets.min()) if len(nets) else None,
-            'drawdown': float((np.maximum.accumulate(np.maximum(value, 0)) - value).max()),
+            'drawdown': drawdown(value),
             'months': months, 'negative': sum(v < -1e-9 for v in months.values()), 'worst_month': worst,
             'max_open': int(is_open.max()), 'mean_open': float(is_open.mean()),
             'years': period_changes(portfolio, value, '%Y')}
 
 
-def waterfall(portfolio, names):
+def cascade(names, value):
     """
-    Il portafoglio costruito un gradino alla volta: [(strategia, profilo dopo averla aggiunta)]. A ogni gradino entra
-    quella che fa crescere di più il totale, dato chi c'è già: la somma dei gradini è il totale del portafoglio.
+    Il valore di un gruppo costruito un gradino alla volta: [(strategia, valore dopo averla aggiunta)]. A ogni gradino
+    entra quella che lo fa crescere di più, dato chi c'è già: la somma dei gradini è il valore del gruppo intero.
     """
-    def total(group):
-        return portfolio.equity(portfolio.operations(group))[0][-1]
-
     steps, inside, left = [], [], sorted(names)
     while left:
-        best = max(left, key=lambda n: total(inside + [n]))
+        best = max(left, key=lambda n: value(inside + [n]))
         inside.append(best)
         left.remove(best)
-        steps.append((best, profile(portfolio, inside)))
+        steps.append((best, value(inside)))
     return steps
+
+
+def average_contributions(names, value):
+    """
+    Quanto aggiunge ogni strategia in media su tutti gli ordini in cui potrebbero entrare (valore di Shapley): non
+    dipende da chi entra prima, e la somma è ancora il valore del gruppo intero. Con troppe strategie gli ordini sono un
+    campione, sempre lo stesso.
+    """
+    names, n = sorted(names), len(names)
+    out = dict.fromkeys(names, 0.0)
+    if n <= EXACT_UP_TO:
+        for size in range(n):
+            weight = math.factorial(size) * math.factorial(n - size - 1) / math.factorial(n)
+            for group in itertools.combinations(names, size):
+                before = value(group)
+                for name in names:
+                    if name not in group:
+                        out[name] += weight * (value((*group, name)) - before)
+        return out
+    rng = np.random.default_rng(0)
+    for _ in range(SAMPLED_ORDERS):
+        before, inside = value(()), []
+        for k in rng.permutation(n):
+            inside.append(names[k])
+            after = value(inside)
+            out[names[k]] += (after - before) / SAMPLED_ORDERS
+            before = after
+    return out
 
 
 def overlap(portfolio, a, b):
@@ -209,27 +260,34 @@ def bar(before, after, low, high):
     return (' ' * a + ('█' if after >= before else '░') * (min(b, BAR_WIDTH) - a)).ljust(BAR_WIDTH)
 
 
-def waterfall_lines(portfolio, names, style):
-    steps = waterfall(portfolio, names)
+def cascade_lines(title, last, names, value, more_is_better, style):
+    """Una cascata: quanto fa ogni strategia da sola, quanto aggiunge alle precedenti e quanto in media."""
+    steps, average = cascade(names, value), average_contributions(names, value)
     wide = max(len('portafoglio'), *map(len, names)) + 2
-    levels = [0.0, *(p['total'] for _, p in steps)]
+    levels = [0.0, *(v for _, v in steps)]
     low, high = min(levels), max(levels)
-    lines = ['', style.bold('Come si compone il rendimento'),
-             style.dim(f"{'':<{wide}}{'da sola':>9}{'aggiunge':>10}{'totale':>8}  {'':<{BAR_WIDTH}}{'discesa':>9}"
-                       f"{'variaz.':>9}{'tot/disc':>10}")]
-    before = {'total': 0.0, 'drawdown': 0.0}
-    for name, p in steps:
-        alone = profile(portfolio, [name])['total']
-        ratio = f"{p['total'] / p['drawdown']:.1f}" if p['drawdown'] > 1e-9 else '-'
-        lines.append(f"{name:<{wide}}{pct(alone):>9}{style.signed(p['total'] - before['total'], 10, 0)}{pct(p['total']):>8}  "
-                     f"{bar(before['total'], p['total'], low, high)}{p['drawdown']:>9.0%}"
-                     f"{pct(p['drawdown'] - before['drawdown']):>9}{ratio:>10}")
-        before = p
-    lines.append(f"{'portafoglio':<{wide}}{'':>9}{'':>10}{pct(before['total']):>8}  {bar(0.0, before['total'], low, high)}"
-                 f"{before['drawdown']:>9.0%}")
-    return lines + [style.dim('A ogni gradino entra la strategia che aggiunge di più a quelle già presenti. "da sola" è il '
-                              'suo totale\nsenza le altre: se è molto più alto di "aggiunge", le altre coprono già le sue '
-                              'occasioni')]
+    sign = 1 if more_is_better else -1
+
+    def change(v, width):
+        text = f'{v:+.0%}'.replace('-0%', '+0%').rjust(width)
+        return style('32' if v * sign > 0 else '31', text) if abs(v) >= 0.005 else text
+
+    lines = ['', style.bold(title), style.dim(f"{'':<{wide}}{'da sola':>9}{'in media':>10}{'aggiunge':>10}{last:>10}")]
+    before = 0.0
+    for name, after in steps:
+        lines.append(f"{name:<{wide}}{value([name]):>9.0%}{change(average[name], 10)}{change(after - before, 10)}"
+                     f"{after:>10.0%}  {bar(before, after, low, high)}")
+        before = after
+    lines.append(f"{'portafoglio':<{wide}}{'':>9}{sum(average.values()):>10.0%}{'':>10}{before:>10.0%}  "
+                 f"{bar(0.0, before, low, high)}")
+    return [line.rstrip() for line in lines]
+
+
+def composition(portfolio, names, style):
+    return [*cascade_lines('Come si compone il rendimento', 'totale', names, portfolio.total, True, style),
+            *cascade_lines('Come si compone la discesa massima', 'discesa', names, portfolio.drawdown, False, style),
+            style.dim('A ogni gradino entra la strategia che aggiunge di più a quelle già presenti (░ se toglie).\n"in media" '
+                      'è il suo contributo su tutti gli ordini possibili: non dipende da chi entra prima')]
 
 
 def overlaps(portfolio, names, style):
@@ -250,7 +308,7 @@ def main_text(portfolio, names, style, width):
              f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
              f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme"]
     if len(names) > 1:
-        lines += waterfall_lines(portfolio, names, style) + overlaps(portfolio, names, style)
+        lines += composition(portfolio, names, style) + overlaps(portfolio, names, style)
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]

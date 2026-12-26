@@ -127,8 +127,8 @@ Le strategie attive stanno in `strategies/`, tre file ciascuna: evento, parametr
 quelle, e per ognuna calcola i soli indicatori della sua ricetta: aggiungerne una non tocca le altre.
 
 `scripts/portfolio.py` rigioca le strategie attive con il motore del servizio (`scripts/simulation.py`): stesso limite per
-titolo, stesse precedenze e scadenze. Mostra rendimento, discesa e capitale impegnato, la composizione del rendimento a cascata e
-come cambierebbe il profilo aggiungendo o togliendo una regola.
+titolo, stesse precedenze e scadenze. Mostra rendimento, discesa e capitale impegnato, la composizione a cascata di rendimento e
+discesa e come cambierebbe il profilo aggiungendo o togliendo una regola.
 
 Criteri per entrare nel catalogo: almeno 20 trade fuori campione, expectancy positiva al netto delle fee, non
 duplicata. In più, nell'holdout rigiocato con una operazione alla volta: rendimento medio positivo e almeno 10 operazioni.
