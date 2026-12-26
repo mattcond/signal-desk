@@ -104,6 +104,45 @@ class Profile(Base):
         self.assertEqual((day, list(parts)), ('2026-02-02', ['B']))
         self.assertAlmostEqual(change, -0.05)
 
+    def test_cascata(self):
+        # A e B sullo stesso titolo: B guadagna di più da sola, ma A copre quasi le stesse occasioni
+        up = lambda day: {START + day * DAY: {'high': 111.0}}
+        moves = {'AAA': {**up(4), **up(12), **up(22)}, 'BBB': {START + 35 * DAY: {'da qui': 95.0}, **up(9)}}
+        p = self.build([strategy('A', 2, 10), strategy('B', 2, 10, 20), strategy('C', 7, 33, ticker='BBB')], moves)
+        names = ['A', 'B', 'C']
+        steps = portfolio.cascade(names, p.total)
+        self.assertEqual([name for name, _ in steps], ['B', 'C', 'A'])
+        for (_, after), expected in zip(steps, (0.30, 0.35, 0.35)):
+            self.assertAlmostEqual(after, expected)
+        self.assertAlmostEqual(p.total(names), portfolio.profile(p, names)['total'])
+        self.assertAlmostEqual(p.drawdown(names), portfolio.profile(p, names)['drawdown'])
+        average = portfolio.average_contributions(names, p.total)       # A e B si dividono le occasioni in comune
+        for name, expected in (('A', 0.10), ('B', 0.20), ('C', 0.05)):
+            self.assertAlmostEqual(average[name], expected)
+        text = '\n'.join(portfolio.composition(p, names, Style(False)))
+        self.assertRegex(text, r'A +20% +\+10% +\+0% +35%')
+        self.assertRegex(text, r'portafoglio +35% +35%')
+        self.assertIn('Come si compone la discesa massima', text)
+
+    def test_contributo_medio_somma_al_totale(self):
+        def value(group):                                    # un gruppo vale di meno della somma: come la discesa
+            return sum(ord(n) for n in group) ** 0.5
+        names = list('ABCDE')
+        exact = portfolio.average_contributions(names, value)
+        self.assertAlmostEqual(sum(exact.values()), value(names))
+        with mock.patch.object(portfolio, 'EXACT_UP_TO', 2):
+            sampled = portfolio.average_contributions(names, value)
+        self.assertAlmostEqual(sum(sampled.values()), value(names))
+        for name in names:
+            self.assertAlmostEqual(sampled[name], exact[name], delta=0.5)
+        steps = portfolio.cascade(names, value)
+        self.assertAlmostEqual(steps[-1][1], value(names))
+
+    def test_barra(self):
+        with mock.patch.object(portfolio, 'BAR_WIDTH', 10):
+            self.assertEqual([portfolio.bar(a, b, 0.0, 1.0) for a, b in ((0, 0.5), (0.5, 1), (1, 0.7), (1, 1.001), (1, 1))],
+                             ['█████     ', '     █████', '       ░░░', '         █', '          '])
+
     def test_segnali_in_comune(self):
         p = self.build([strategy('A', 5, 20), strategy('B', 6, 30, 40, 50, ticker='BBB'), strategy('C')])
         self.assertEqual((portfolio.overlap(p, 'A', 'B'), portfolio.overlap(p, 'B', 'A')), (0.5, 0.25))
@@ -114,7 +153,7 @@ class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Contributo di ogni strategia', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
+        for expected in ('Come si compone il rendimento', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False))
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
