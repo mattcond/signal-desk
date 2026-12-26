@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -166,7 +167,7 @@ class Advantage(Base):
         p, a = self.judge(strategy('N', 2, 10), [better], {'AAA': self.up(4, 12)})
         self.assertEqual((a['answer'], a['why'], a['taken_by'], a['n_own']), ('no', 'arriva tardi', {'B': 2}, 0))
         self.assertAlmostEqual(a['covered'], 0.20)
-        text = '\n'.join(portfolio.advantage_text(p, 'N', ['B'], Style(False)))
+        text = '\n'.join(portfolio.advantage_text(p, 'N', a, Style(False)))
         self.assertIn('N su AAA: porta vantaggio? no: arriva tardi', text)
         self.assertRegex(text, r'-20%  con AAA già occupato da altre \(B 2\)')
 
@@ -205,7 +206,10 @@ class Text(Base):
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
         for expected in ('Come si compone il rendimento', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
+        rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
+        self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine
         text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
+        self.assertEqual(text.count('+N su AAA: porta vantaggio?'), 1)               # già spiegata in cima
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
         self.assertTrue(text.startswith('+N su AAA: porta vantaggio? no: rende poco'))
         detail = text[text.index('Il portafoglio senza B e con +N'):]
