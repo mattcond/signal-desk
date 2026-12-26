@@ -97,6 +97,18 @@ class KpiTable(unittest.TestCase):
         self.assertTrue({'close_rsi_07'} < {c for c in table if 'rsi' in c})
         self.assertFalse(any('rsi_14' in c or 'bb_' in c for c in table))
 
+    def test_nomi_per_i_lag(self):
+        kpi = data.resolve_kpi({'candle_features': False, 'indicators': {'rsi': {'periods': [7]}, 'min': False},
+                                'lags': [{'columns': ['sbagliata'], 'periods': [1]}]})
+        names = data.lag_columns(kpi)
+        self.assertTrue({'close', 'volume', 'close_rsi_07'} <= set(names))
+        self.assertFalse({'open_time', 'open_dt', 'close_rsi_14', 'close_min_03', 'range_pct'} & set(names))
+        lagged = data.build_kpi(self.candles, {**kpi, 'lags': [{'columns': names, 'periods': [1]}]})
+        self.assertEqual(len(lagged.columns), len(names) * 2 + 2)       # ogni nome si può davvero ritardare
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mine_rules.main(['--config', EXAMPLE, '--list-kpi']), 0)
+        self.assertEqual(out.getvalue().split(), data.lag_columns())
+
     def test_colonna_di_lag_inesistente(self):
         with self.assertRaisesRegex(ValueError, 'colonne inesistenti: pippo'):
             data.build_kpi(self.candles, data.resolve_kpi({'lags': [{'columns': ['pippo'], 'periods': [1]}]}))

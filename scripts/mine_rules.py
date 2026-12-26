@@ -26,6 +26,7 @@ Dal database (variabili d'ambiente in .env.example; bastano permessi di SELECT s
 Con tutti i parametri, indicatori compresi, in un file (in alternativa alle opzioni, non insieme):
 
     cp config/mining.example.yaml config/mining.yaml
+    python -m scripts.mine_rules --config config/mining.yaml --list-kpi     # i nomi dei KPI, da usare nei lag
     python -m scripts.mine_rules --config config/mining.yaml
 
 Da CSV (colonne symbol;timeframe;open_time;open;high;low;close;volume, con righe 1d e 1h):
@@ -68,7 +69,7 @@ if ROOT not in sys.path:
 
 from scripts import mining_config, replay
 from signal_desk.clock import local
-from signal_desk.data import (build_kpi, candle_symbols, list_symbols, normalize, read_candles, signal_of,
+from signal_desk.data import (build_kpi, candle_symbols, lag_columns, list_symbols, normalize, read_candles, signal_of,
                               table_name)
 
 DATE_FORMATS = ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S')
@@ -425,6 +426,8 @@ def build_parser():
     p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))
     p.add_argument('--run-id')
     p.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--list-kpi', action='store_true',
+                   help="stampa solo i nomi dei KPI che verrebbero costruiti, da usare in kpi.lags; non legge le candele")
     p.add_argument('--dry-run', action='store_true', help="legge e controlla i dati, senza lanciare forge")
     return p
 
@@ -473,6 +476,9 @@ def strip_symbols(argv):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     args = mining_config.parse(build_parser(), argv)
+    if args.list_kpi:
+        print('\n'.join(lag_columns(args.kpi)))
+        return 0
     try:
         cut = parse_utc(args.holdout_start)
         choose_source(args)

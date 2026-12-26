@@ -10,8 +10,8 @@ descrive da solo un'intera estrazione. Nel file le chiavi sono le stesse opzioni
 
 from signal_desk.data import resolve_kpi
 
-ALONE_WITH_CONFIG = {'config', 'dry_run'}
-INTERNAL = {'config', 'dry_run', 'worker', 'symbol', 'help'}
+ALONE_WITH_CONFIG = {'config', 'dry_run', 'list_kpi'}
+INTERNAL = {'config', 'dry_run', 'list_kpi', 'worker', 'symbol', 'help'}
 # soglie di forge_preset; frequenza e colonne hanno già le loro opzioni
 FORGE_KEYS = {'max_dispersion', 'dispersion_margin', 'min_episodes', 'event_counting', 'min_lift', 'min_cohens_d',
               'fdr_q', 'oos_max_p', 'horizon_grid', 'rd_min_tpm', 'min_profit_factor', 'min_win_rate',

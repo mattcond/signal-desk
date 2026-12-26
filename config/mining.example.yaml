@@ -64,6 +64,7 @@ reports_dir:                # vuoto: reports/
 kpi:
   candle_features: true     # corpo, ombre, ampiezza e gap della candela
   lags: []                  # valori dei giorni prima, es. [{columns: [close_rsi_14], periods: [1, 2]}]
+                            # nomi disponibili: mine_rules --config <questo file> --list-kpi
   indicators:
     moving_average:  {periods: [3, 9, 12, 25, 96, 168], columns: [close, high, low, volume]}
     ema:             {periods: [3, 9, 12, 25, 96, 168], columns: [close, high, low]}
