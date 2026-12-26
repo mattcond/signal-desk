@@ -60,7 +60,7 @@ reports_dir:                # vuoto: reports/
 # --- KPI Table --------------------------------------------------------------------------------------------------
 # Per ogni indicatore: false lo spegne, true lo accende con i valori predefiniti, periods e columns lo modificano.
 # I periodi sono in giorni. Più colonne vuol dire più regole provate: più tempo e più risultati dovuti al caso.
-# La configurazione finisce nel manifest delle regole, e il servizio calcola gli stessi indicatori.
+# Ogni regola porta con sé i soli indicatori che usa: non c'è nulla da allineare con le altre strategie.
 kpi:
   candle_features: true     # corpo, ombre, ampiezza e gap della candela
   lags: []                  # valori dei giorni prima, es. [{columns: [close_rsi_14], periods: [1, 2]}]

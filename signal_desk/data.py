@@ -89,7 +89,6 @@ def resolve_kpi(kpi=None):
         candle_features:  true | false                                         geometria della candela
         lags:             [{columns: [close_rsi_14], periods: [1, 2]}]         valori dei giorni prima
 
-    Si salva nel manifest: il servizio deve calcolare le stesse colonne su cui le regole sono state estratte.
     Solleva ValueError su nomi e valori non validi, che forgedge altrimenti salterebbe in silenzio.
     """
     from forgedge.kpi_builder import DEFAULT_CONFIG
@@ -146,6 +145,12 @@ def build_kpi(candles, kpi=None):
             raise ValueError(f"kpi.lags: colonne inesistenti: {', '.join(missing)}")
         table = lag_features(table, *lag['columns'], periods=lag['periods'])
     return table
+
+
+def recipe_table(candles, recipe):
+    """La KPI Table ridotta di una strategia: solo gli indicatori della sua ricetta (forgedge, KpiRecipe)."""
+    import pandas as pd
+    return recipe.rebuild(candles.assign(open_dt=pd.to_datetime(candles['open_time'], unit='ms')))
 
 
 def signal_of(candidate, kpi):

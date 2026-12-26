@@ -1,5 +1,6 @@
 """
-Report nel terminale delle regole di un'estrazione (scripts.mine_rules), dai file in reports/ e rules/.
+Report nel terminale delle regole di un'estrazione (scripts.mine_rules), dai file in reports/. Per usarne una:
+scripts.activate.
 
     python -m scripts.report                             # elenco delle estrazioni
     python -m scripts.report ID                          # riepilogo e regole nel catalogo
@@ -58,13 +59,18 @@ def folders(path):
     return sorted(d for d in os.listdir(path) if os.path.isdir(os.path.join(path, d))) if os.path.isdir(path) else []
 
 
-def enabled_rules(rules_dir, run_id, symbol):
-    path = os.path.join(rules_dir, run_id, symbol, 'manifest.yaml')
-    if not os.path.exists(path):
-        return set()
-    import yaml
-    with open(path, encoding='utf-8') as f:
-        return {r['alpha_id'] for r in yaml.safe_load(f)['rules'] if r.get('enabled') is True}
+def active_rules(strategies_dir, run_id):
+    """Gli id delle regole di questa estrazione che oggi sono in strategies/."""
+    from signal_desk import catalog
+    out = set()
+    for name in catalog.names(strategies_dir):
+        try:
+            strategy = catalog.read_parameters(name, strategies_dir)
+        except ValueError:
+            continue
+        if strategy['extracted_from'] in (None, run_id):
+            out.add(strategy['extracted_as'])
+    return out
 
 
 def solidity(trades, periods):
@@ -86,9 +92,9 @@ def by_year(trades):
     return dict(sorted(years.items()))
 
 
-def load(run_id, reports_dir, rules_dir):
-    """{simbolo: {'run': run.json, 'rules': [...], 'limits': [...], 'enabled': {...}}} di un'estrazione."""
-    out = {}
+def load(run_id, reports_dir, strategies_dir):
+    """{simbolo: {'run': run.json, 'rules': [...], 'limits': [...], 'active': {...}}} di un'estrazione."""
+    out, active = {}, active_rules(strategies_dir, run_id)
     for symbol in folders(os.path.join(reports_dir, run_id)):
         folder = os.path.join(reports_dir, run_id, symbol)
         if os.path.exists(os.path.join(folder, 'run.json')):        # manca se l'estrazione si è interrotta
@@ -103,7 +109,7 @@ def load(run_id, reports_dir, rules_dir):
                 r['solid'], r['solid_ho'] = solidity(own, ['is']), solidity(own, ['is', 'ho'])
             out[symbol] = {'run': run, 'rules': rules, 'trades': trades,
                            'limits': read_csv(os.path.join(folder, 'limits.csv')),
-                           'enabled': enabled_rules(rules_dir, run_id, symbol)}
+                           'active': active & {r['alpha_id'] for r in rules}}
     return out
 
 
@@ -146,15 +152,15 @@ def short_id(alpha_id):
     return alpha_id.rsplit('-', 1)[-1]
 
 
-def runs_text(reports_dir, rules_dir, style):
+def runs_text(reports_dir, strategies_dir, style):
     lines = [style.bold(f"{'estrazione':<24}{'creata':<18}{'simboli':>8}{'regole':>8}{'catalogo':>10}{'attive':>8}")]
     for run_id in folders(reports_dir):
-        data = load(run_id, reports_dir, rules_dir)
+        data = load(run_id, reports_dir, strategies_dir)
         if data:
             created = max(d['run'].get('created_at', '')[:16] for d in data.values())
             lines.append(f"{run_id:<24}{created:<18}{len(data):>8}{sum(len(d['rules']) for d in data.values()):>8}"
                          f"{sum(in_catalog(r) for d in data.values() for r in d['rules']):>10}"
-                         f"{sum(len(d['enabled']) for d in data.values()):>8}")
+                         f"{sum(len(d['active']) for d in data.values()):>8}")
     if len(lines) == 1:
         return f"Nessuna estrazione in {reports_dir}"
     return '\n'.join(lines + ['', 'Dettagli: python -m scripts.report <estrazione>'])
@@ -175,7 +181,7 @@ def summary_text(run_id, data, style):
         held = [r['ho_one_exp'] for r in d['rules'] if r['ho_one_exp'] is not None]
         positive = f'{sum(v > 0 for v in held) / len(held):.0%}' if held else '-'
         lines.append(f"{symbol:<12}{d['run']['data_first'][:10]:<12}{d['run']['counts']['candidates']:>10}"
-                     f"{len(d['rules']):>8}{sum(map(in_catalog, d['rules'])):>10}{len(d['enabled']):>8}"
+                     f"{len(d['rules']):>8}{sum(map(in_catalog, d['rules'])):>10}{len(d['active']):>8}"
                      f"{style.signed(mean(r['is_one_exp'] for r in d['rules']), 9)}"
                      f"{style.signed(mean(held), 9)}{positive:>10}")
     return '\n'.join(lines + [style.dim('train, holdout e positive: su tutte le regole trovate, non solo sul catalogo')])
@@ -193,7 +199,7 @@ def rules_text(symbol, d, args, style):
         return '\n'.join(lines + years_table(shown, d, args, style) + more(rules, shown, style))
     lines.append(style.dim('  ' + ' '.join(f'{name:{align}{width}}' for name, width, align in COLUMNS)))
     for r in shown:
-        mark = '●' if r['alpha_id'] in d['enabled'] else ' ' if in_catalog(r) else '✗'
+        mark = '●' if r['alpha_id'] in d['active'] else ' ' if in_catalog(r) else '✗'
         cells = [f"{short_id(r['alpha_id']):<7}", f"{'mercato' if r['entry_mode'] == 'market' else 'limite':<8}",
                  f"{r['sell_pct']:.1%}".rjust(7), count(r['target_h'] + 1).rjust(6), style.signed(r['solid'], 8), style.signed(r['solid_ho'], 8),
                  style.signed(r['wf_exp'], 9),
@@ -220,7 +226,7 @@ def years_table(rules, d, args, style):
     for r in rules:
         values = by_year(d['trades'].get(r['alpha_id'], []))
         cells = [style.signed(mean(values.get(y, [])), 7) + f"{f'({len(values.get(y, []))})':>5}" for y in years]
-        mark = '●' if r['alpha_id'] in d['enabled'] else ' ' if in_catalog(r) else '✗'
+        mark = '●' if r['alpha_id'] in d['active'] else ' ' if in_catalog(r) else '✗'
         lines += [f"{mark} {short_id(r['alpha_id']):<7} {style.signed(r['solid'], 8)} {style.signed(r['solid_ho'], 8)} "
                   + ' '.join(cells),
                   '  ' + style.dim(clip(r['expression'], args.width - 2))]
@@ -233,7 +239,7 @@ def clip(text, width):
 
 def detail_text(symbol, r, d, style):
     entry = 'a mercato' if r['entry_mode'] == 'market' else 'con un limite'
-    where = 'attiva' if r['alpha_id'] in d['enabled'] else 'nel catalogo, non attiva' if in_catalog(r) \
+    where = 'attiva' if r['alpha_id'] in d['active'] else 'nel catalogo, non attiva' if in_catalog(r) \
         else "scartata dal filtro sull'holdout"
     lines = ['', style.bold(f"{symbol} · {r['alpha_id']}"), f"{r['verdict']} · {where}", '',
              *(('quando  ' if i == 0 else '     e  ') + c for i, c in enumerate(r['expression'].split(' AND '))),
@@ -275,7 +281,7 @@ def build_parser():
     p.add_argument('--top', type=int, default=10, help="regole per simbolo; 0 per tutte")
     p.add_argument('--width', type=int, default=0, help="larghezza delle righe (predefinita: il terminale)")
     p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))
-    p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
+    p.add_argument('--strategies-dir', default=os.path.join(ROOT, 'strategies'))
     return p
 
 
@@ -284,9 +290,9 @@ def main(argv=None):
     args.width = args.width or shutil.get_terminal_size((110, 24)).columns
     style = Style(sys.stdout.isatty() and 'NO_COLOR' not in os.environ)
     if not args.run_id:
-        print(runs_text(args.reports_dir, args.rules_dir, style))
+        print(runs_text(args.reports_dir, args.strategies_dir, style))
         return 0
-    data = load(args.run_id, args.reports_dir, args.rules_dir)
+    data = load(args.run_id, args.reports_dir, args.strategies_dir)
     if not data:
         print(f"Errore: estrazione '{args.run_id}' non trovata in {args.reports_dir}. "
               f"Disponibili: {', '.join(folders(args.reports_dir)) or 'nessuna'}", file=sys.stderr)

@@ -34,8 +34,10 @@ class ReportTest(unittest.TestCase):
         self.write('reports/x/AAA/rules.csv', '\n'.join([HEAD, *RULES]))
         self.write('reports/x/AAA/limits.csv', '\n'.join(LIMITS))
         self.write('reports/x/AAA/trades.csv', '\n'.join(TRADES))
-        self.write('rules/x/AAA/manifest.yaml',
-                   'rules:\n- {alpha_id: ALPHA-AAA-1D-1-102, enabled: true}\n- {alpha_id: ALPHA-AAA-1D-1-101, enabled: false}\n')
+        same = 'ticker: AAA\nexpression: c > 3\ndirection: long\nentry_mode: limit\nbuy_drop_pct: 0.01\n' \
+               'buy_delay_bar: 1\nsell_pct: 0.03\ntarget_h: 0\nfee: 0.002\n'
+        self.write('strategies/AAA-1.yaml', same + 'extracted_from: x\nextracted_as: ALPHA-AAA-1D-1-102\n')
+        self.write('strategies/AAA-2.yaml', same + 'extracted_from: altra\nextracted_as: ALPHA-AAA-1D-1-101\n')
         self.write('reports/x/BBB/run.json', json.dumps(run))
         self.write('reports/x/BBB/rules.csv', '\n')           # nessuna regola trovata
         self.write('reports/x/CCC/summary.csv', '')            # estrazione interrotta
@@ -50,7 +52,7 @@ class ReportTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = report.main([*argv, '--reports-dir', os.path.join(self.root, 'reports'),
-                                '--rules-dir', os.path.join(self.root, 'rules')])
+                                '--strategies-dir', os.path.join(self.root, 'strategies')])
         return code, out.getvalue() + err.getvalue()
 
     def test_elenco(self):

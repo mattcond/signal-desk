@@ -5,3 +5,4 @@ reports
 .venv
 uv.lock
 tests
+strategies
