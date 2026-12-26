@@ -302,10 +302,9 @@ def overlaps(portfolio, names, style):
     return lines
 
 
-def main_text(portfolio, names, style, width):
-    whole = profile(portfolio, names)
-    lines = [*comparison([('oggi', whole)], style), '', *years_lines([('totale', whole)], style), '',
-             f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
+def detail_lines(portfolio, names, whole, style, width):
+    """Di cosa è fatto un portafoglio: rischi, composizione, sovrapposizioni e settimane peggiori."""
+    lines = [f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
              f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme"]
     if len(names) > 1:
         lines += composition(portfolio, names, style) + overlaps(portfolio, names, style)
@@ -314,11 +313,20 @@ def main_text(portfolio, names, style, width):
         lines += ['', style.bold('Settimane peggiori')]
         for day, change, parts in weeks:
             lines.append(clip(f"{day}  {pct(change):>6}   " + ', '.join(f'{k} {pct(v)}' for k, v in parts.items()), width))
-    return '\n'.join(lines)
+    return lines
 
 
-def change_text(portfolio, base, added, removed, style):
-    """Oggi contro: ogni candidata aggiunta da sola, tutte insieme, e senza quelle da togliere."""
+def main_text(portfolio, names, style, width):
+    whole = profile(portfolio, names)
+    return '\n'.join([*comparison([('oggi', whole)], style), '', *years_lines([('totale', whole)], style), '',
+                      *detail_lines(portfolio, names, whole, style, width)])
+
+
+def change_text(portfolio, base, added, removed, style, width):
+    """
+    Oggi contro: ogni candidata aggiunta da sola, tutte insieme, e senza quelle da togliere. Poi il dettaglio del
+    portafoglio con tutte le modifiche.
+    """
     kept = [n for n in base if n not in removed]
     rows = [('oggi', profile(portfolio, base))] if base else []
     if removed:
@@ -335,6 +343,11 @@ def change_text(portfolio, base, added, removed, style):
         lines += ['', style.bold(f"{n} · {s['ticker']}"), style.dim('  ' + s['expression']),
                   f"  {own} operazioni nel portafoglio · segnali in comune: "
                   + (', '.join(f'{o} {v:.0%}' for v, o in others) or 'nessuno')]
+    final = kept + added
+    if final:
+        changes = [f"senza {', '.join(removed)}"] * bool(removed) + [f"con {', '.join(added)}"] * bool(added)
+        lines += ['', style.bold(f"Il portafoglio {' e '.join(changes)}"), '',
+                  *detail_lines(portfolio, final, profile(portfolio, final), style, width)]
     return '\n'.join(lines)
 
 
@@ -395,7 +408,7 @@ def run(args, style, width):
                         f"{len({s['ticker'] for s in active})} titoli, dal {first} al {last}"),
              f'fino a {limit} operazion{"e" if limit == 1 else "i"} per titolo · 100% = importo di una operazione',
              *(f'Attenzione. {n}' for n in notes), '']
-    body = change_text(portfolio, base, added, args.without, style) if added or args.without \
+    body = change_text(portfolio, base, added, args.without, style, width) if added or args.without \
         else main_text(portfolio, base, style, width)
     warning = style.dim('\nLe strategie sono state trovate e scelte su questi stessi anni: i totali sono ottimistici. Servono '
                         'a confrontare\nportafogli fra loro, non a prevedere il rendimento.')

@@ -102,7 +102,7 @@ docker compose exec signal_desk python -m scripts.portfolio --without SUI-1     
 ```
 
 `--add` accetta anche il percorso dei tre file di una regola, senza estensione, e si può ripetere: ogni candidata è
-confrontata da sola e tutte insieme. Non attiva nulla.
+confrontata da sola e tutte insieme. Sotto il confronto c'è il dettaglio del portafoglio modificato. Non attiva nulla.
 
 I `.pkl` eseguono codice quando vengono letti: usare solo regole estratte da te.
 

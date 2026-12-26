@@ -155,9 +155,14 @@ class Text(Base):
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
         for expected in ('Come si compone il rendimento', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
-        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False))
+        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
         self.assertIn('1 operazioni nel portafoglio · segnali in comune: nessuno', text)
+        detail = text[text.index('Il portafoglio senza B e con +N'):]
+        self.assertIn('Come si compone la discesa massima', detail)
+        self.assertNotRegex(detail, r'\nB ')
+        only = portfolio.change_text(p, ['A'], [], ['A'], Style(False), 120)       # non resta nulla da dettagliare
+        self.assertNotIn('Il portafoglio senza', only)
 
     def test_errori(self):
         def call(**over):
