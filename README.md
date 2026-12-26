@@ -108,8 +108,8 @@ docker compose exec signal_desk python -m scripts.activate                      
 **Il portafoglio** nel suo insieme, rigiocato con il motore del servizio:
 
 ```bash
-docker compose exec signal_desk python -m scripts.portfolio                      # profilo, composizione, sovrapposizioni
-docker compose exec signal_desk python -m scripts.portfolio --add <run>:15293    # come cambia aggiungendo una regola
+docker compose exec signal_desk python -m scripts.portfolio                      # profilo, vantaggio di ogni strategia, composizione
+docker compose exec signal_desk python -m scripts.portfolio --add <run>:15293    # una regola porta vantaggio? se no, perché?
 docker compose exec signal_desk python -m scripts.portfolio --without SUI-1      # o togliendola
 ```
 
