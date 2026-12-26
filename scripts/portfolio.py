@@ -13,7 +13,6 @@ ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee compr
 """
 
 import argparse
-import itertools
 import math
 import os
 import pickle
@@ -31,8 +30,6 @@ from signal_desk.data import read_candles
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAR_WIDTH = 28
-EXACT_UP_TO = 12             # strategie per cui si provano tutte le combinazioni; oltre, SAMPLED_ORDERS ordini a caso
-SAMPLED_ORDERS = 500
 MIN_GAIN = 0.10              # quanto deve aggiungere una strategia, in totale sul periodo, per portare vantaggio
 RATIO_TOLERANCE = 0.01       # totale/discesa è peggiorato solo oltre questa quota
 VERDICTS = {
@@ -174,34 +171,6 @@ def cascade(names, value):
     return steps
 
 
-def average_contributions(names, value):
-    """
-    Quanto aggiunge ogni strategia in media su tutti gli ordini in cui potrebbero entrare (valore di Shapley): non
-    dipende da chi entra prima, e la somma è ancora il valore del gruppo intero. Con troppe strategie gli ordini sono un
-    campione, sempre lo stesso.
-    """
-    names, n = sorted(names), len(names)
-    out = dict.fromkeys(names, 0.0)
-    if n <= EXACT_UP_TO:
-        for size in range(n):
-            weight = math.factorial(size) * math.factorial(n - size - 1) / math.factorial(n)
-            for group in itertools.combinations(names, size):
-                before = value(group)
-                for name in names:
-                    if name not in group:
-                        out[name] += weight * (value((*group, name)) - before)
-        return out
-    rng = np.random.default_rng(0)
-    for _ in range(SAMPLED_ORDERS):
-        before, inside = value(()), []
-        for k in rng.permutation(n):
-            inside.append(names[k])
-            after = value(inside)
-            out[names[k]] += (after - before) / SAMPLED_ORDERS
-            before = after
-    return out
-
-
 def advantage(portfolio, name, others):
     """
     Aggiungere `name` al portafoglio `others` porta vantaggio? E se no, perché? (vedi VERDICTS)
@@ -302,34 +271,56 @@ def bar(before, after, low, high):
     return (' ' * a + ('█' if after >= before else '░') * (min(b, BAR_WIDTH) - a)).ljust(BAR_WIDTH)
 
 
-def cascade_lines(title, last, names, value, more_is_better, style):
-    """Una cascata: quanto fa ogni strategia da sola, quanto aggiunge alle precedenti e quanto in media."""
-    steps, average = cascade(names, value), average_contributions(names, value)
+def return_lines(portfolio, names, style):
+    """
+    Da dove viene il rendimento, un titolo alla volta: i titoli non si tolgono operazioni fra loro, le strategie dello
+    stesso titolo sì. Per ognuna: quanto farebbe da sola, quanto hanno già preso quelle sopra, quanto porta in più.
+    """
+    tickers = {}
+    for n in names:
+        tickers.setdefault(portfolio.strategies[n]['ticker'], []).append(n)
+    totals = {t: portfolio.total(own) for t, own in tickers.items()}
+    whole, wide = sum(totals.values()), max(map(len, names)) + 4
+    rows = {}
+    for t, own in tickers.items():
+        before = 0.0
+        for n, after in cascade(own, portfolio.total):
+            rows.setdefault(t, []).append((n, portfolio.total([n]), after - before))
+            before = after
+    scale = BAR_WIDTH / (max(max(alone, more) for own in rows.values() for _, alone, more in own) or 1.0)
+    lines = ['', style.bold(f'Da dove vengono i {pct(whole)} del portafoglio'),
+             style.dim('█ guadagno in più   ░ farebbe anche questo, ma lo hanno già preso le strategie sopra'), '',
+             style.dim(f"{'':<{wide}}{'da sola':>9}{'già preso':>12}{'in più':>9}")]
+    for t in sorted(rows, key=lambda t: -totals[t]):
+        share = f', il {totals[t] / whole:.0%} del totale' if min(totals.values()) >= 0 and whole > 0 else ''
+        lines.append(style.bold(f'{t}: {pct(totals[t])}') + share)
+        for n, alone, more in rows[t]:
+            full = max(0, round(more * scale))
+            taken = max(0, round(max(alone, 0.0) * scale) - full)
+            gone = round(more, 2) - round(alone, 2)      # sui valori mostrati, così il conto della riga torna
+            lines.append(f"{'  ' + n:<{wide}}{pct(alone):>9}{pct(gone) if abs(gone) >= 0.005 else '-':>12}"
+                         f"{style.signed(more, 9, 0)}   {'█' * full}{'░' * taken}".rstrip())
+        lines.append('')
+    return lines[:-1]
+
+
+def drawdown_lines(portfolio, names, style):
+    """La discesa massima, una strategia alla volta. Qui contano tutti i titoli: le perdite si sommano o si compensano."""
+    steps = cascade(names, portfolio.drawdown)
     wide = max(len('portafoglio'), *map(len, names)) + 2
-    levels = [0.0, *(v for _, v in steps)]
-    low, high = min(levels), max(levels)
-    sign = 1 if more_is_better else -1
-
-    def change(v, width):
-        text = f'{v:+.0%}'.replace('-0%', '+0%').rjust(width)
-        return style('32' if v * sign > 0 else '31', text) if abs(v) >= 0.005 else text
-
-    lines = ['', style.bold(title), style.dim(f"{'':<{wide}}{'da sola':>9}{'in media':>10}{'aggiunge':>10}{last:>10}")]
+    high = max(v for _, v in steps)
+    lines = ['', style.bold('Da dove viene la discesa massima'),
+             style.dim('█ la aumenta   ░ la riduce, perché non perde insieme alle strategie sopra'), '',
+             style.dim(f"{'':<{wide}}{'da sola':>9}{'in più':>9}{'discesa':>10}")]
     before = 0.0
-    for name, after in steps:
-        lines.append(f"{name:<{wide}}{value([name]):>9.0%}{change(average[name], 10)}{change(after - before, 10)}"
-                     f"{after:>10.0%}  {bar(before, after, low, high)}")
+    for n, after in steps:
+        change = round(after, 2) - round(before, 2)
+        more = pct(change).rjust(9)
+        if abs(change) >= 0.005:
+            more = style('31' if change > 0 else '32', more)
+        lines.append(f'{n:<{wide}}{portfolio.drawdown([n]):>9.0%}{more}{after:>10.0%}   {bar(before, after, 0.0, high)}'.rstrip())
         before = after
-    lines.append(f"{'portafoglio':<{wide}}{'':>9}{sum(average.values()):>10.0%}{'':>10}{before:>10.0%}  "
-                 f"{bar(0.0, before, low, high)}")
-    return [line.rstrip() for line in lines]
-
-
-def composition(portfolio, names, style):
-    return [*cascade_lines('Come si compone il rendimento', 'totale', names, portfolio.total, True, style),
-            *cascade_lines('Come si compone la discesa massima', 'discesa', names, portfolio.drawdown, False, style),
-            style.dim('A ogni gradino entra la strategia che aggiunge di più a quelle già presenti (░ se toglie).\n"in media" '
-                      'è il suo contributo su tutti gli ordini possibili: non dipende da chi entra prima')]
+    return lines + [f"{'portafoglio':<{wide}}{'':>18}{before:>10.0%}   {bar(0.0, before, 0.0, high)}".rstrip()]
 
 
 def ratio_text(p):
@@ -402,7 +393,8 @@ def detail_lines(portfolio, names, whole, style, width, explained=()):
              + (f": {pct(per_year(portfolio, whole['total']) / whole['max_open'])} del capitale che serve"
                 if whole['max_open'] else '')]
     if len(names) > 1:
-        lines += advantage_table(portfolio, names, style, explained) + composition(portfolio, names, style)
+        lines += advantage_table(portfolio, names, style, explained) \
+            + return_lines(portfolio, names, style) + drawdown_lines(portfolio, names, style)
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]
