@@ -9,10 +9,10 @@ import numpy as np
 import pandas as pd
 
 from scripts import replay
+from scripts.simulation import MemoryStore
 from signal_desk import bot, engine, messages
 from signal_desk.app import create_app
 from signal_desk.clock import DAY_MS as DAY, HOUR_MS as HOUR
-from signal_desk.store import ACTIVE, CLOSED
 
 
 def ms(*args):
@@ -22,34 +22,6 @@ def ms(*args):
 START = ms(2026, 1, 1)
 BAR = ms(2026, 1, 6)                       # martedì: candela del segnale
 RUN = BAR + DAY + 7 * HOUR                 # mercoledì, le 8 di Roma
-
-
-class MemoryStore:
-    def __init__(self):
-        self.rows = {}
-
-    def active(self):
-        return [dict(r) for r in self.rows.values() if r['state'] in ACTIVE]
-
-    def get(self, i):
-        return dict(self.rows[i]) if i in self.rows else None
-
-    def has_signal(self, symbol, bar_time):
-        return any(r['symbol'] == symbol and r['bar_time'] == bar_time for r in self.rows.values())
-
-    def closed_since(self, when):
-        return [dict(r) for r in self.rows.values() if r['state'] in CLOSED and r['exit_time'] >= when]
-
-    def insert(self, row):
-        i = len(self.rows) + 1
-        self.rows[i] = {'exit_price': None, 'exit_time': None, **row, 'id': i}
-        return i
-
-    def update(self, i, expected, **changes):
-        if self.rows[i]['state'] != expected:
-            return False
-        self.rows[i].update(changes)
-        return True
 
 
 class Market:

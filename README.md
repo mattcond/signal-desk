@@ -93,6 +93,17 @@ docker compose exec signal_desk python -m scripts.activate                      
 - Si possono anche copiare a mano i tre file scritti da forgedge, con lo stesso nome. Senza `walk_forward_expectancy` nel
   `.yaml`, la strategia cede la precedenza alle altre dello stesso titolo.
 
+**Il portafoglio** nel suo insieme, rigiocato con il motore del servizio:
+
+```bash
+docker compose exec signal_desk python -m scripts.portfolio                      # profilo, contributi, sovrapposizioni
+docker compose exec signal_desk python -m scripts.portfolio --add <run>:15293    # come cambia aggiungendo una regola
+docker compose exec signal_desk python -m scripts.portfolio --without SUI-1      # o togliendola
+```
+
+`--add` accetta anche il percorso dei tre file di una regola, senza estensione, e si può ripetere: ogni candidata è
+confrontata da sola e tutte insieme. Non attiva nulla.
+
 I `.pkl` eseguono codice quando vengono letti: usare solo regole estratte da te.
 
 **Ogni giorno: nulla da lanciare.** Il messaggio arriva alle 8:05, anche quando non ci sono segnali. Se non arriva,
