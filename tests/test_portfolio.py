@@ -117,27 +117,19 @@ class Profile(Base):
             self.assertAlmostEqual(after, expected)
         self.assertAlmostEqual(p.total(names), portfolio.profile(p, names)['total'])
         self.assertAlmostEqual(p.drawdown(names), portfolio.profile(p, names)['drawdown'])
-        average = portfolio.average_contributions(names, p.total)       # A e B si dividono le occasioni in comune
-        for name, expected in (('A', 0.10), ('B', 0.20), ('C', 0.05)):
-            self.assertAlmostEqual(average[name], expected)
-        text = '\n'.join(portfolio.composition(p, names, Style(False)))
-        self.assertRegex(text, r'A +20% +\+10% +\+0% +35%')
-        self.assertRegex(text, r'portafoglio +35% +35%')
-        self.assertIn('Come si compone la discesa massima', text)
+        text = '\n'.join(portfolio.return_lines(p, names, Style(False)))
+        self.assertIn('Da dove vengono i +35% del portafoglio', text)
+        self.assertRegex(text, r'AAA: \+30%, il 86% del totale\n  B +\+30% +- +\+30% +█{28}\n  A +\+20% +-20% +\+0% +░{19}\n')
+        self.assertRegex(text, r'BBB: \+5%, il 14% del totale\n  C +\+5% +- +\+5%')
+        text = '\n'.join(portfolio.drawdown_lines(p, names, Style(False)))
+        self.assertRegex(text, r'Da dove viene la discesa massima(.*\n)+C +5% +\+5% +5%')
 
-    def test_contributo_medio_somma_al_totale(self):
-        def value(group):                                    # un gruppo vale di meno della somma: come la discesa
-            return sum(ord(n) for n in group) ** 0.5
-        names = list('ABCDE')
-        exact = portfolio.average_contributions(names, value)
-        self.assertAlmostEqual(sum(exact.values()), value(names))
-        with mock.patch.object(portfolio, 'EXACT_UP_TO', 2):
-            sampled = portfolio.average_contributions(names, value)
-        self.assertAlmostEqual(sum(sampled.values()), value(names))
-        for name in names:
-            self.assertAlmostEqual(sampled[name], exact[name], delta=0.5)
-        steps = portfolio.cascade(names, value)
-        self.assertAlmostEqual(steps[-1][1], value(names))
+    def test_un_titolo_in_perdita_non_ha_quote(self):
+        p = self.build([strategy('A', 2), strategy('B', 2, 33, ticker='BBB')],
+                       {'AAA': {START + 4 * DAY: {'high': 111.0}}, 'BBB': {START + 35 * DAY: {'da qui': 95.0}}})
+        text = '\n'.join(portfolio.return_lines(p, ['A', 'B'], Style(False)))
+        self.assertRegex(text, r'AAA: \+10%\n')
+        self.assertRegex(text, r'BBB: -5%\n  B +-5% +- +-5%$')
 
     def test_barra(self):
         with mock.patch.object(portfolio, 'BAR_WIDTH', 10):
@@ -204,7 +196,7 @@ class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Come si compone il rendimento', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
+        for expected in ('Da dove vengono i', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
         self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine
@@ -213,7 +205,7 @@ class Text(Base):
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
         self.assertTrue(text.startswith('+N su AAA: porta vantaggio? no: rende poco'))
         detail = text[text.index('Il portafoglio senza B e con +N'):]
-        self.assertIn('Come si compone la discesa massima', detail)
+        self.assertIn('Da dove viene la discesa massima', detail)
         self.assertNotRegex(detail, r'\nB ')
         only = portfolio.change_text(p, ['A'], [], ['A'], Style(False), 120)       # non resta nulla da dettagliare
         self.assertNotIn('Il portafoglio senza', only)
