@@ -1,0 +1,140 @@
+"""scripts/simulation.py e scripts/portfolio.py su candele costruite a mano: prezzi piatti a 100 salvo i movimenti scritti."""
+
+import argparse
+import os
+import unittest
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+
+from scripts import portfolio, simulation
+from scripts.report import Style
+from signal_desk.clock import DAY_MS as DAY, HOUR_MS as HOUR
+
+START = int(pd.Timestamp('2026-01-01').value // 1_000_000)
+DAYS = 60
+
+
+def frame(step, changes=None):
+    times = START + np.arange(DAYS * DAY // step) * step
+    out = pd.DataFrame({'open_time': times, **{c: 100.0 for c in ('open', 'high', 'low', 'close')}, 'volume': 1.0})
+    for when, values in (changes or {}).items():
+        for column, value in values.items():
+            out.loc[out['open_time'] >= when if column == 'da qui' else out['open_time'] == when,
+                    ['open', 'high', 'low', 'close'] if column == 'da qui' else column] = value
+    return out
+
+
+class Recipe:
+    """Ricetta finta: la KPI Table è quella delle candele."""
+
+    def rebuild(self, candles):
+        return candles
+
+
+class Fires:
+    def __init__(self, *days):
+        self.times = [START + d * DAY for d in days]
+
+    def apply(self, table):
+        return table['open_time'].isin(self.times).astype(float)
+
+
+def strategy(name, *days, ticker='AAA', **over):
+    return {'name': name, 'ticker': ticker, 'expression': name, 'candidate': Fires(*days), 'recipe': Recipe(),
+            'entry_mode': 'market', 'buy_drop_pct': 0.0, 'buy_delay_bar': 1, 'buy_price_anchor': 'close',
+            'sell_pct': 0.10, 'target_h': 1, 'fee': 0.0, 'walk_forward_expectancy': 0.01, **over}
+
+
+def run_at(day):
+    """Le 8:05 di Roma del giorno dopo la candela `day`."""
+    return START + (day + 1) * DAY + 7 * HOUR + simulation.RUN_DELAY_MS
+
+
+class Base(unittest.TestCase):
+    def build(self, strategies, hourly=None):
+        moves = hourly or {}
+        read = lambda symbol, timeframe: frame(DAY) if timeframe == '1d' else frame(HOUR, moves.get(symbol))
+        return portfolio.Portfolio(strategies, read)
+
+
+class Simulation(Base):
+    def test_target_scadenza_e_limite_per_titolo(self):
+        target_hour = START + 4 * DAY
+        p = self.build([strategy('A', 2, 3, 10)], {'AAA': {target_hour: {'high': 111.0}}})
+        rows = p.operations(['A'])
+        self.assertEqual([(r['entry_time'], r['state']) for r in rows],
+                         [(run_at(2), 'CHIUSA_TARGET'), (run_at(3), 'CHIUSA_SCADENZA'), (run_at(10), 'CHIUSA_SCADENZA')])
+        self.assertAlmostEqual(portfolio.net(rows[0]), 0.10)
+        p = self.build([strategy('A', 2, 3, 10)])            # senza target il 3 è ancora occupato
+        self.assertEqual([r['entry_time'] for r in p.operations(['A'])], [run_at(2), run_at(10)])
+        with mock.patch.dict(os.environ, {'MAX_PER_SYMBOL': '2'}):
+            self.assertEqual(len(self.build([strategy('A', 2, 3, 10)]).operations(['A'])), 3)
+
+    def test_precedenza_sullo_stesso_titolo(self):
+        p = self.build([strategy('A', 2), strategy('B', 2, 20, walk_forward_expectancy=0.02)])
+        self.assertEqual([r['rule_id'] for r in p.operations(['A', 'B'])], ['B', 'B'])
+        self.assertEqual([r['rule_id'] for r in p.operations(['A'])], ['A'])
+
+    def test_candele_con_buchi_sono_un_errore(self):
+        read = lambda symbol, tf: frame(DAY).drop(index=range(5, 15)) if tf == '1d' else frame(HOUR)
+        with self.assertRaisesRegex(ValueError, 'mancano 10 candele 1d'):
+            portfolio.Portfolio([strategy('A', 40)], read).operations(['A'])
+
+
+class Profile(Base):
+    def test_discesa_misurata_anche_a_operazione_aperta(self):
+        moves = {'AAA': {START + 4 * DAY: {'da qui': 80.0}, START + 5 * DAY: {'da qui': 100.0}}}
+        p = self.build([strategy('A', 2, target_h=3)], moves)
+        whole = portfolio.profile(p, ['A'])
+        self.assertAlmostEqual(whole['total'], 0.0)
+        self.assertAlmostEqual(whole['drawdown'], 0.20)
+        self.assertEqual((whole['n'], whole['max_open']), (1, 1))
+
+    def test_totale_mesi_e_anni_coincidono(self):
+        moves = {'AAA': {START + 4 * DAY: {'high': 111.0}}, 'BBB': {START + 35 * DAY: {'da qui': 95.0}}}
+        p = self.build([strategy('A', 2), strategy('B', 2, 33, ticker='BBB')], moves)
+        whole = portfolio.profile(p, ['A', 'B'])
+        self.assertAlmostEqual(whole['total'], 0.10 - 0.05)
+        self.assertAlmostEqual(sum(whole['months'].values()), whole['total'])
+        self.assertAlmostEqual(whole['months']['2026-02'], -0.05)
+        self.assertEqual((whole['negative'], whole['worst_month'], whole['max_open']), (1, '2026-02', 2))
+        (day, change, parts), = portfolio.worst_weeks(whole, p)
+        self.assertEqual((day, list(parts)), ('2026-02-02', ['B']))
+        self.assertAlmostEqual(change, -0.05)
+
+    def test_segnali_in_comune(self):
+        p = self.build([strategy('A', 5, 20), strategy('B', 6, 30, 40, 50, ticker='BBB'), strategy('C')])
+        self.assertEqual((portfolio.overlap(p, 'A', 'B'), portfolio.overlap(p, 'B', 'A')), (0.5, 0.25))
+        self.assertIsNone(portfolio.overlap(p, 'A', 'C'))
+
+
+class Text(Base):
+    def test_profilo_e_confronto(self):
+        p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
+        text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
+        for expected in ('Contributo di ogni strategia', 'Segnali negli stessi giorni', 'servono fino a 2 importi'):
+            self.assertIn(expected, text)
+        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False))
+        self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
+        self.assertIn('1 operazioni nel portafoglio · segnali in comune: nessuno', text)
+
+    def test_errori(self):
+        def call(**over):
+            args = {'strategies_dir': 'x', 'rules_dir': 'x', 'csv': None, 'candle_table': None, 'start': None, 'end': None,
+                    'limit': None, 'add': [], 'without': [], **over}
+            with mock.patch.object(portfolio.catalog, 'load', return_value=({'AAA': [strategy('A', 2)]}, [])), \
+                    mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
+                    mock.patch.object(portfolio, 'candidate', return_value=strategy('+N', 5, expression='A')):
+                return portfolio.run(argparse.Namespace(**args), Style(False), 120)
+        self.assertIn('1 strategie su 1 titoli', call())
+        for over, expected in (({'without': ['Z']}, 'Z non è fra le strategie attive: A'),
+                               ({'add': ['r:1']}, 'N è già attiva come A'),
+                               ({'start': '2030-01-01'}, 'non ha candele')):
+            with self.assertRaisesRegex(ValueError, expected):
+                call(**over)
+
+
+if __name__ == '__main__':
+    unittest.main()

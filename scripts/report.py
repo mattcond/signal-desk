@@ -128,11 +128,11 @@ class Style:
     def dim(self, text):
         return self('2', text)
 
-    def signed(self, value, width=0):
+    def signed(self, value, width=0, digits=2):
         """Percentuale con segno, verde o rossa; `-` se manca."""
         if value is None:
             return f"{'-':>{width}}"
-        return self('32' if value > 0 else '31' if value < 0 else '0', f'{value:+.2%}'.rjust(width))
+        return self('32' if value > 0 else '31' if value < 0 else '0', f'{value:+.{digits}%}'.rjust(width))
 
 
 def count(value):

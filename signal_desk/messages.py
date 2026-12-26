@@ -3,6 +3,9 @@
 from signal_desk.clock import local
 
 
+OVER_LIMIT = 'Limite di ordini superato'
+
+
 def price(value):
     """Prezzo con 6 cifre significative, toccabile per copiarlo: 104000, 2.13457, 0.0123457."""
     digits = f"{value:.6g}"
@@ -28,7 +31,7 @@ def proposal(p, reminder=False, over_limit=None):
     if reminder:
         head = f"❔ <b>{title(p)}</b>: non mi hai detto se l'hai comprata"
     if over_limit:
-        head += f"\n⚠️ Limite di ordini superato: hai già {over_limit} in corso su {p['symbol']}"
+        head += f"\n⚠️ {OVER_LIMIT}: hai già {over_limit} in corso su {p['symbol']}"
     if p['entry_mode'] == 'market':
         entry, done = f"A mercato, circa {price(p['entry_price'])}", '✅ Comprata'
     else:

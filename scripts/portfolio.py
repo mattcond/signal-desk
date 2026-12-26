@@ -1,0 +1,328 @@
+"""
+Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rigiocato insieme con il motore del servizio.
+
+    python -m scripts.portfolio                                  # profilo, contributo di ogni strategia, sovrapposizioni
+    python -m scripts.portfolio --add ID:15293 --add ID:9472     # come cambierebbe con queste regole di un'estrazione
+    python -m scripts.portfolio --add cartella/NOME              # o con i tre file di una regola
+    python -m scripts.portfolio --without SUI-1                  # come sarebbe senza
+
+Le candele vengono dal database (--env-file .env con uv) o da --csv, come per l'estrazione.
+
+Come leggere i numeri: ogni operazione vale 100, quindi +50% è metà dell'importo di una operazione. La discesa si misura
+ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee comprese, target preso appena toccato.
+"""
+
+import argparse
+import os
+import pickle
+import shutil
+import sys
+
+import numpy as np
+import pandas as pd
+
+from scripts import activate, simulation
+from scripts.report import Style, clip
+from signal_desk import catalog, engine
+from signal_desk.clock import DAY_MS, day_start, local, run_time_ms
+from signal_desk.data import read_candles
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NEAR_DAYS = 1                # due segnali a un giorno di distanza sono lo stesso momento di mercato
+
+
+# --- strategie e candele ------------------------------------------------------------------------------------------
+
+def candidate(text, rules_dir):
+    """Una strategia non attiva: `estrazione:regola` oppure il percorso dei suoi tre file, senza estensione."""
+    if ':' in text:
+        run_id, rule_id = text.split(':', 1)
+        folder, manifest, rule = activate.find(run_id, rule_id, rules_dir)
+        recipe, event = (os.path.join(folder, rule['alpha_id'] + e) for e in ('.kpi_recipe.json', '.pkl'))
+        with open(event, 'rb') as f:
+            return {**activate.parameters(run_id, manifest, rule), 'name': f"+{rule['alpha_id'].rsplit('-', 1)[-1]}",
+                    'recipe': catalog.read_recipe(recipe), 'candidate': pickle.load(f)}
+    folder, name = os.path.split(text)
+    for extension in ('.yaml', '.pkl'):
+        name = name.removesuffix(extension)
+    try:
+        strategy = catalog.read_strategy(name, folder or '.')
+    except FileNotFoundError:
+        raise ValueError(f"'{text}': non è estrazione:regola né un file {name}.yaml") from None
+    return {**strategy, 'name': f"+{name.rsplit('-', 1)[-1] if name.startswith('ALPHA-') else name}"}
+
+
+class Portfolio:
+    """Le strategie preparate e le simulazioni già fatte: cambiarne una rifà solo il suo titolo."""
+
+    def __init__(self, strategies, read, start=None, end=None):
+        self.markets = {}
+        for symbol in sorted({s['ticker'] for s in strategies}):
+            daily, hourly = read(symbol, '1d'), read(symbol, '1h')
+            if daily.empty or hourly.empty:
+                raise ValueError(f"{symbol}: mancano le candele 1d o 1h")
+            self.markets[symbol] = simulation.Market(symbol, daily, hourly)
+        self.strategies = {s['name']: simulation.prepare(s, self.markets[s['ticker']]) for s in strategies}
+        first = max(int(m.times['1d'][0]) for m in self.markets.values())       # da quando ci sono tutti i titoli
+        last = min(int(m.times['1d'][-1]) for m in self.markets.values())
+        self.start, self.end = max(first, start or first), min(last, end or last)
+        if self.start >= self.end:
+            raise ValueError("il periodo scelto non ha candele per tutti i titoli")
+        self.runs = np.array([run_time_ms(d) + simulation.RUN_DELAY_MS
+                              for d in range(self.start + DAY_MS, day_start(self.end) + 2 * DAY_MS, DAY_MS)])
+        self.prices = {s: m.price_at(self.runs) for s, m in self.markets.items()}
+        self.cache = {}
+
+    def operations(self, names):
+        """Le operazioni del portafoglio formato da `names`."""
+        out = []
+        for symbol, market in self.markets.items():
+            own = tuple(sorted(n for n in names if self.strategies[n]['ticker'] == symbol))
+            if own and own not in self.cache:
+                self.cache[own] = simulation.simulate([self.strategies[n] for n in own], market, self.start, self.end)
+            out += self.cache.get(own, [])
+        return sorted(out, key=lambda r: r['entry_time'])
+
+    def equity(self, operations):
+        """Guadagno accumulato a ogni giro, con le operazioni aperte al prezzo del momento, e quante sono aperte."""
+        value, is_open = np.zeros(len(self.runs)), np.zeros(len(self.runs), int)
+        for r in operations:
+            end = r['exit_time'] or np.inf
+            held = (self.runs >= r['entry_time']) & (self.runs < end)
+            value[held] += self.prices[r['symbol']][held] / r['entry_price'] - 1 - r['fee']
+            value[self.runs >= end] += net(r) or 0.0
+            is_open += held
+        return value, is_open
+
+
+def net(r):
+    return None if not r['exit_price'] else r['exit_price'] / r['entry_price'] - 1 - 2 * r['fee']
+
+
+# --- misure -------------------------------------------------------------------------------------------------------
+
+def period_changes(portfolio, value, form):
+    """Guadagno per mese o anno (`form` di strftime), dalla curva giornaliera."""
+    keys = np.array([local(int(t)).strftime(form) for t in portfolio.runs])
+    last = {k: value[keys == k][-1] for k in dict.fromkeys(keys)}
+    changes = np.diff([0.0, *last.values()])
+    return dict(zip(last, changes))
+
+
+def profile(portfolio, names):
+    operations = portfolio.operations(names)
+    value, is_open = portfolio.equity(operations)
+    nets = np.array([net(r) for r in operations if net(r) is not None])
+    months = period_changes(portfolio, value, '%Y-%m')
+    worst = min(months, key=months.get)
+    return {'operations': operations, 'value': value, 'n': len(nets), 'total': float(value[-1]),
+            'mean': float(nets.mean()) if len(nets) else None, 'win': float((nets > 0).mean()) if len(nets) else None,
+            'worst': float(nets.min()) if len(nets) else None,
+            'drawdown': float((np.maximum.accumulate(np.maximum(value, 0)) - value).max()),
+            'months': months, 'negative': sum(v < -1e-9 for v in months.values()), 'worst_month': worst,
+            'max_open': int(is_open.max()), 'mean_open': float(is_open.mean()),
+            'years': period_changes(portfolio, value, '%Y')}
+
+
+def overlap(portfolio, a, b):
+    """Quota dei segnali di `a` che ha un segnale di `b` entro NEAR_DAYS, nel periodo."""
+    def days(name):
+        s = portfolio.strategies[name]
+        times = portfolio.markets[s['ticker']].times['1d'][s['signal']]
+        return times[(times >= portfolio.start) & (times <= portfolio.end)]
+    x, y = days(a), days(b)
+    if not len(x) or not len(y):
+        return None
+    return float(np.mean(np.abs(x[:, None] - y[None, :]).min(axis=1) <= NEAR_DAYS * DAY_MS))
+
+
+def worst_weeks(p, portfolio, n=5):
+    """Le settimane peggiori: [(lunedì, variazione, {strategia: variazione})]."""
+    by_rule = {}
+    for r in p['operations']:
+        by_rule.setdefault(r['rule_id'], []).append(r)
+    curves = {k: portfolio.equity(v)[0] for k, v in by_rule.items()}
+    monday = np.array([(day_start(int(t)) // DAY_MS + 3) // 7 for t in portfolio.runs])       # l'epoca è un giovedì
+    ends = np.flatnonzero(np.diff(np.append(monday, monday[-1] + 1)))
+    total = np.diff(np.append(0.0, p['value'][ends]))
+    out = []
+    for i in np.argsort(total)[:n]:
+        if total[i] >= 0:
+            break
+        parts = {k: float(c[ends[i]] - (c[ends[i - 1]] if i else 0.0)) for k, c in curves.items()}
+        out.append((local(int((monday[ends[i]] * 7 - 3) * DAY_MS)).strftime('%Y-%m-%d'), float(total[i]),
+                    {k: v for k, v in sorted(parts.items(), key=lambda kv: kv[1]) if abs(v) > 1e-4}))
+    return out
+
+
+# --- testo --------------------------------------------------------------------------------------------------------
+
+def pct(value, digits=0):
+    return '-' if value is None else f'{value:+.{digits}%}'
+
+
+def comparison(rows, style, first='portafoglio'):
+    """Una riga di misure per portafoglio."""
+    wide = max([len(first), *(len(name) for name, _ in rows)]) + 2
+    lines = [style.dim(f"{first:<{wide}}{'op.':>5}{'media':>8}{'vinte':>7}{'totale':>8}{'discesa':>9}{'tot/disc':>10}"
+                       f"{'mesi neg.':>11}{'aperte max':>12}{'in media':>10}")]
+    for name, p in rows:
+        ratio = f"{p['total'] / p['drawdown']:.1f}" if p['drawdown'] > 1e-9 else '-'
+        win = '-' if p['win'] is None else f"{p['win']:.0%}"
+        lines.append(f"{name:<{wide}}{p['n']:>5}{style.signed(p['mean'], 8)}{win:>7}{pct(p['total']):>8}"
+                     f"{p['drawdown']:>9.0%}{ratio:>10}{str(p['negative']) + '/' + str(len(p['months'])):>11}"
+                     f"{p['max_open']:>12}{p['mean_open']:>10.1f}")
+    return lines
+
+
+def years_lines(rows, style):
+    years = list(rows[0][1]['years'])
+    wide = max(len(name) for name, _ in rows) + 2
+    return [style.dim(f"{'per anno':<{max(wide, 10)}}" + ''.join(f'{y:>9}' for y in years))] + [
+        f"{name:<{max(wide, 10)}}" + ''.join(style.signed(p['years'][y], 9, 0) for y in years) for name, p in rows]
+
+
+def contributions(portfolio, names, whole, style):
+    wide = max(map(len, names)) + 2
+    lines = ['', style.bold('Contributo di ogni strategia'),
+             style.dim(f"{'':<{wide}}{'op.':>5}{'media':>8}{'peggiore':>10}{'porta':>8}  │ {'senza: totale':>13}"
+                       f"{'discesa':>9}{'tot/disc':>10}")]
+    for name in names:
+        own = [net(r) for r in whole['operations'] if r['rule_id'] == name and net(r) is not None]
+        without = profile(portfolio, [n for n in names if n != name])
+        ratio = f"{without['total'] / without['drawdown']:.1f}" if without['drawdown'] > 1e-9 else '-'
+        lines.append(f"{name:<{wide}}{len(own):>5}{style.signed(float(np.mean(own)) if own else None, 8)}"
+                     f"{style.signed(min(own) if own else None, 10)}{pct(sum(own)):>8}  │ {pct(without['total']):>13}"
+                     f"{without['drawdown']:>9.0%}{ratio:>10}")
+    lines.append(style.dim('"porta": guadagno delle sue operazioni nel portafoglio. "senza": il portafoglio togliendola, '
+                           'con le altre che prendono il suo posto'))
+    return lines
+
+
+def overlaps(portfolio, names, style):
+    wide = max(map(len, names)) + 2
+    cell = max(7, wide)
+    lines = ['', style.bold('Segnali negli stessi giorni'), ' ' * wide + ''.join(f'{n:>{cell}}' for n in names)]
+    for a in names:
+        shares = [None if a == b else overlap(portfolio, a, b) for b in names]
+        lines.append(f'{a:<{wide}}' + ''.join(
+            f"{'·' if a == b else '-' if v is None else f'{v:.0%}':>{cell}}" for b, v in zip(names, shares)))
+    lines.append(style.dim(f'quota dei segnali della riga con un segnale della colonna entro {NEAR_DAYS} giorno'))
+    return lines
+
+
+def main_text(portfolio, names, style, width):
+    whole = profile(portfolio, names)
+    lines = [*comparison([('oggi', whole)], style), '', *years_lines([('totale', whole)], style), '',
+             f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
+             f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme"]
+    if len(names) > 1:
+        lines += contributions(portfolio, names, whole, style) + overlaps(portfolio, names, style)
+    weeks = worst_weeks(whole, portfolio)
+    if weeks:
+        lines += ['', style.bold('Settimane peggiori')]
+        for day, change, parts in weeks:
+            lines.append(clip(f"{day}  {pct(change):>6}   " + ', '.join(f'{k} {pct(v)}' for k, v in parts.items()), width))
+    return '\n'.join(lines)
+
+
+def change_text(portfolio, base, added, removed, style):
+    """Oggi contro: ogni candidata aggiunta da sola, tutte insieme, e senza quelle da togliere."""
+    kept = [n for n in base if n not in removed]
+    rows = [('oggi', profile(portfolio, base))] if base else []
+    if removed:
+        rows.append((f"senza {', '.join(removed)}", profile(portfolio, kept)))
+    rows += [(f'con {n}', profile(portfolio, kept + [n])) for n in added]
+    if len(added) > 1:
+        rows.append(('con tutte', profile(portfolio, kept + added)))
+    lines = [*comparison(rows, style), '', *years_lines(rows, style)]
+    for n in added:
+        s = portfolio.strategies[n]
+        others = [(overlap(portfolio, n, o), o) for o in kept]
+        others = sorted(((v, o) for v, o in others if v), reverse=True)[:3]
+        own = sum(r['rule_id'] == n for r in profile(portfolio, kept + [n])['operations'])
+        lines += ['', style.bold(f"{n} · {s['ticker']}"), style.dim('  ' + s['expression']),
+                  f"  {own} operazioni nel portafoglio · segnali in comune: "
+                  + (', '.join(f'{o} {v:.0%}' for v, o in others) or 'nessuno')]
+    return '\n'.join(lines)
+
+
+# --- riga di comando ----------------------------------------------------------------------------------------------
+
+def build_parser():
+    p = argparse.ArgumentParser(description="Profilo del portafoglio di strategie in strategies/.")
+    p.add_argument('--add', action='append', default=[], metavar='REGOLA',
+                   help="confronta aggiungendo una regola: estrazione:regola, o il percorso dei suoi file (ripetibile)")
+    p.add_argument('--without', action='append', default=[], metavar='NOME', help="confronta togliendo una strategia")
+    p.add_argument('--start', help="primo giorno, YYYY-MM-DD (predefinito: da quando ci sono candele per tutti i titoli)")
+    p.add_argument('--end', help="ultimo giorno, YYYY-MM-DD")
+    p.add_argument('--limit', type=int, help="operazioni per titolo (predefinito: MAX_PER_SYMBOL, o 1)")
+    p.add_argument('--csv', help="candele da un CSV invece che dal database")
+    p.add_argument('--candle-table', help="tabella delle candele (predefinita: CANDLE_TABLE in .env)")
+    p.add_argument('--strategies-dir', default=catalog.STRATEGIES_DIR)
+    p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
+    return p
+
+
+def reader(args):
+    if args.csv:
+        from scripts.mine_rules import read_candles_csv
+        return lambda symbol, timeframe: read_candles_csv(args.csv, symbol, timeframe)
+    if args.candle_table:
+        os.environ['CANDLE_TABLE'] = args.candle_table
+    return read_candles
+
+
+def to_ms(text):
+    from scripts.mine_rules import parse_utc
+    return None if text is None else int(parse_utc(text).value // 1_000_000)
+
+
+def run(args, style, width):
+    if args.limit is not None:
+        os.environ['MAX_PER_SYMBOL'] = str(args.limit)
+    limit = engine.max_per_symbol()
+    active, notes = catalog.load(args.strategies_dir)
+    active = sorted((s for group in active.values() for s in group), key=lambda s: s['name'])
+    base = [s['name'] for s in active]
+    unknown = [n for n in args.without if n not in base]
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)} non è fra le strategie attive: {', '.join(base) or 'nessuna'}")
+    extra = [candidate(text, args.rules_dir) for text in args.add]
+    added = [s['name'] for s in extra]
+    for s in extra:
+        same = next((a['name'] for a in active if all(a[k] == s[k] for k in activate.SAME_RULE)), None)
+        if same and same not in args.without:
+            raise ValueError(f"{s['name'][1:]} è già attiva come {same}")
+    if len(set(added)) < len(added):
+        raise ValueError("la stessa regola è indicata due volte")
+    if not active and not extra:
+        raise ValueError(f"nessuna strategia in {args.strategies_dir}")
+    portfolio = Portfolio(active + extra, reader(args), to_ms(args.start), to_ms(args.end))
+    first, last = (pd.Timestamp(t, unit='ms').strftime('%d/%m/%Y') for t in (portfolio.start, portfolio.end))
+    lines = [style.bold(f'Portafoglio: {len(base)} strategie su '
+                        f"{len({s['ticker'] for s in active})} titoli, dal {first} al {last}"),
+             f'fino a {limit} operazion{"e" if limit == 1 else "i"} per titolo · 100% = importo di una operazione',
+             *(f'Attenzione. {n}' for n in notes), '']
+    body = change_text(portfolio, base, added, args.without, style) if added or args.without \
+        else main_text(portfolio, base, style, width)
+    warning = style.dim('\nLe strategie sono state trovate e scelte su questi stessi anni: i totali sono ottimistici. Servono '
+                        'a confrontare\nportafogli fra loro, non a prevedere il rendimento.')
+    return '\n'.join(lines + [body, warning])
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    style = Style(sys.stdout.isatty() and 'NO_COLOR' not in os.environ)
+    try:
+        print(run(args, style, shutil.get_terminal_size((120, 24)).columns))
+    except BrokenPipeError:                              # per esempio `| head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except Exception as e:                               # parametri, file o database
+        print(f'Errore: {e}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
