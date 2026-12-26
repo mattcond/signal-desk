@@ -86,12 +86,15 @@ def resolve_kpi(kpi=None):
     Configurazione completa della KPI Table a partire da quella, anche parziale, dell'utente:
 
         indicators:       {rsi: {periods: [7, 14]}, aroon: true, min: false}   il resto resta come in forgedge
+                          {moving_average: {columns: [close, body_abs]}}       anche sulla geometria della candela
         candle_features:  true | false                                         geometria della candela
         lags:             [{columns: [close_rsi_14], periods: [1, 2]}]         valori dei giorni prima
 
     Solleva ValueError su nomi e valori non validi, che forgedge altrimenti salterebbe in silenzio.
     """
     from forgedge.kpi_builder import DEFAULT_CONFIG
+    from forgedge.kpi_builder.builder import _NO_GEOMETRY
+    from forgedge.kpi_builder.candle import INDICATOR_GEOMETRY_COLUMNS
     kpi = dict(kpi or {})
     user, candle, lags = kpi.pop('indicators', None) or {}, kpi.pop('candle_features', True), kpi.pop('lags', None) or []
     if kpi:
@@ -119,9 +122,9 @@ def resolve_kpi(kpi=None):
                 params['periods'] = periods_of(f'kpi.indicators.{name}', choice['periods'])
             if 'columns' in choice:
                 params['columns'] = choice['columns']
-            if not isinstance(params['columns'], list) or not params['columns'] \
-                    or not set(params['columns']) <= set(CANDLE_COLUMNS[1:]):
-                raise ValueError(f"kpi.indicators.{name}: columns fra {', '.join(CANDLE_COLUMNS[1:])}")
+            allowed = [*CANDLE_COLUMNS[1:], *(() if name in _NO_GEOMETRY else INDICATOR_GEOMETRY_COLUMNS)]
+            if not isinstance(params['columns'], list) or not params['columns'] or not set(params['columns']) <= set(allowed):
+                raise ValueError(f"kpi.indicators.{name}: columns fra {', '.join(allowed)}")
         elif not isinstance(choice, bool):
             raise ValueError(f"kpi.indicators.{name}: true, false oppure periods e columns")
         indicators[name] = {'enabled': choice is not False, 'params': params}

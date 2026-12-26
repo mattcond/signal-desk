@@ -9,6 +9,7 @@ import pickle
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import forgedge
 import numpy as np
@@ -130,6 +131,13 @@ class CatalogTest(Base):
             signal = data.signal_of(strategy['candidate'], table)
             self.assertGreater(signal.sum(), 0)
             np.testing.assert_array_equal(signal, data.signal_of(event, self.table))
+
+    def test_versione_con_gli_stessi_segnali(self):
+        self.edit('AAA-101', forgedge='0.1.0')
+        with mock.patch.dict(catalog.SAME_SIGNALS, {forgedge.__version__: ('0.1.0',)}):
+            catalog.read_strategy('AAA-101', self.strategies_dir)
+        with self.assertRaisesRegex(ValueError, 'estratta con forgedge 0.1.0'):
+            catalog.read_strategy('AAA-101', self.strategies_dir)
 
     def test_i_file_di_forgedge_bastano(self):
         self.edit('AAA-101', buy_price_anchor=None, walk_forward_expectancy=None, forgedge=None, extracted_from=None,

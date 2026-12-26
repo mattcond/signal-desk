@@ -66,6 +66,8 @@ kpi:
   lags: []                  # valori dei giorni prima, es. [{columns: [close_rsi_14], periods: [1, 2]}]
                             # nomi disponibili: mine_rules --config <questo file> --list-kpi
   indicators:
+    # columns accetta anche la geometria della candela: body, body_abs (senza segno), upper_wick, lower_wick, close_pos,
+    # range_pct, gap. Es. "corpi compressi": moving_average: {periods: [3], columns: [close, body_abs]}
     moving_average:  {periods: [3, 9, 12, 25, 96, 168], columns: [close, high, low, volume]}
     ema:             {periods: [3, 9, 12, 25, 96, 168], columns: [close, high, low]}
     volatility:      {periods: [5, 12, 24, 96, 168], columns: [close]}
