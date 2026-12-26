@@ -142,9 +142,24 @@ def build_kpi(candles, kpi=None):
     for lag in kpi['lags']:
         missing = [c for c in lag['columns'] if c not in table]
         if missing:
-            raise ValueError(f"kpi.lags: colonne inesistenti: {', '.join(missing)}")
+            raise ValueError(f"kpi.lags: colonne inesistenti: {', '.join(missing)}. --list-kpi elenca quelle disponibili")
         table = lag_features(table, *lag['columns'], periods=lag['periods'])
     return table
+
+
+def lag_columns(kpi=None):
+    """
+    I nomi che si possono usare in `lags`: le colonne che questa configurazione costruisce, più quelle della candela. Non
+    servono dati veri: i nomi dipendono solo dalla configurazione.
+    """
+    import numpy as np
+    import pandas as pd
+    n = 60
+    close = 100.0 + np.sin(np.arange(n))
+    candles = pd.DataFrame({'open_time': np.arange(n) * 86_400_000, 'open': close, 'high': close + 1, 'low': close - 1,
+                            'close': close, 'volume': 1.0 + np.arange(n) % 7})
+    table = build_kpi(candles, {**(kpi or resolve_kpi()), 'lags': []})
+    return [c for c in table if c not in ('open_time', 'open_dt')]
 
 
 def recipe_table(candles, recipe):

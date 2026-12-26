@@ -49,7 +49,8 @@ docker compose exec signal_desk python -m scripts.mine_rules --config config/min
 ```
 
 Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, che da riga di comando non si possono
-cambiare. Con `--config` si può aggiungere solo `--dry-run`, che controlla file e candele.
+cambiare. Con `--config` si possono aggiungere solo `--dry-run`, che controlla file e candele, e `--list-kpi`, che stampa i
+nomi dei KPI costruiti da quella configurazione, da usare in `kpi.lags`.
 
 Senza Docker, per esempio da un altro computer, `uv` non legge `.env` da solo e va indicato:
 
