@@ -244,11 +244,49 @@ class Trades(unittest.TestCase):
         self.assertEqual(os.listdir(self.folder), ['trades.csv'])
 
 
+class Correlation(Base):
+    def setUp(self):
+        # AAA e BBB fanno lo stesso percorso, CCC quello opposto
+        path = [0, 3, -2, 4, 1, -3, 5, 0, 2, -4] * 5
+        def moves(sign):
+            return {START + (3 + i) * DAY: {'da qui': 100.0 + sign * v} for i, v in enumerate(path)}
+        self.hourly = {'AAA': moves(1), 'BBB': moves(1), 'CCC': moves(-1)}
+
+    def open_long(self, name, day, ticker, days=30):
+        return strategy(name, day, ticker=ticker, target_h=days, sell_pct=9.0)
+
+    def test_stesso_percorso_opposto_e_mai_insieme(self):
+        p = self.build([self.open_long('A', 2, 'AAA'), self.open_long('B', 2, 'BBB'), self.open_long('C', 2, 'CCC'),
+                        self.open_long('D', 40, 'BBB', days=5), strategy('E', ticker='CCC')], self.hourly)
+        found = portfolio.correlations(p, ['A', 'B', 'C', 'D', 'E'])
+        for pair, expected in ((('A', 'B'), 1.0), (('A', 'C'), -1.0)):
+            always, share, together = found[pair]
+            self.assertAlmostEqual(always, expected, places=1)
+            self.assertAlmostEqual(together, expected, places=1)
+            self.assertAlmostEqual(share, 31 / 60, delta=0.03)
+        self.assertEqual(found['A', 'D'][1:], (0.0, None))                 # mai aperte insieme
+        self.assertEqual(found['A', 'E'], (None, 0.0, None))               # E non ha mai operato
+
+    def test_ferma_quasi_sempre_nasconde_il_legame(self):
+        p = self.build([self.open_long('A', 2, 'AAA', days=45), self.open_long('B', 2, 'BBB', days=21)], self.hourly)
+        always, _, together = portfolio.correlations(p, ['A', 'B'])['A', 'B']
+        self.assertLess(always, together - 0.1)
+
+    def test_testo(self):
+        p = self.build([self.open_long('A', 2, 'AAA'), self.open_long('B', 2, 'BBB'), self.open_long('Z', 2, 'AAA')],
+                       self.hourly)
+        text = '\n'.join(portfolio.correlation_lines(p, ['A', 'B', 'Z'], Style(False)))
+        self.assertRegex(text, r' 1 A\n 2 Z +1\.00\n 3 B +1\.00 +1\.00\n')      # prima le strategie dello stesso titolo
+        self.assertRegex(text, r'A e B +1\.00 +5\d% dei giorni +1\.00')
+        self.assertNotIn('A e Z', text)
+
+
 class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Da dove vengono i', 'Come si arriva al totale', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
+        for expected in ('Da dove vengono i', 'Come si arriva al totale', 'Quali strategie si muovono insieme?',
+                         'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
         self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine

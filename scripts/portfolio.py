@@ -13,6 +13,7 @@ ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee compr
 """
 
 import argparse
+import itertools
 import math
 import os
 import pickle
@@ -32,6 +33,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAR_WIDTH = 28
 MIN_GAIN = 0.10              # quanto deve aggiungere una strategia, in totale sul periodo, per portare vantaggio
 RATIO_TOLERANCE = 0.01       # totale/discesa è peggiorato solo oltre questa quota
+HIGH_CORRELATION = 0.5       # da qui in su due strategie sono quasi la stessa scommessa
+MIN_DAYS_TOGETHER = 20       # con meno giorni la correlazione non dice nulla
+PAIRS_SHOWN = 8
 VERDICTS = {
     '': 'aggiunge in più di metà degli anni, senza peggiorare totale/discesa',
     'rende poco': 'guadagna poco già da sola',
@@ -332,6 +336,56 @@ def cascade_lines(portfolio, names, style, what):
     return lines + [f"{'portafoglio':<{wide}}{'':>18}{before:>10.0%}   {bar(0.0, before, low, high)}".rstrip()]
 
 
+def correlations(portfolio, names):
+    """
+    Quanto si muovono insieme i guadagni giornalieri di ogni coppia, ogni strategia presa da sola:
+    {(a, b): (correlazione, quota di giorni in cui sono aperte insieme, correlazione in quei soli giorni)}. None: non si
+    può calcolare, o i giorni insieme sono meno di MIN_DAYS_TOGETHER.
+    """
+    def pearson(x, y):
+        return float(np.corrcoef(x, y)[0, 1]) if x.std() > 1e-12 and y.std() > 1e-12 else None
+
+    gains, is_open = {}, {}
+    for n in names:
+        value, count = portfolio.equity(portfolio.operations([n]))
+        gains[n] = np.diff(np.append(0.0, value))
+        is_open[n] = np.append(False, count[:-1] > 0)        # il guadagno di oggi è di chi era aperto da ieri
+    out = {}
+    for a, b in itertools.combinations(names, 2):
+        both = is_open[a] & is_open[b]
+        together = pearson(gains[a][both], gains[b][both]) if both.sum() >= MIN_DAYS_TOGETHER else None
+        out[a, b] = pearson(gains[a], gains[b]), float(both.mean()), together
+    return out
+
+
+def correlation_lines(portfolio, names, style):
+    names = sorted(names, key=lambda n: (portfolio.strategies[n]['ticker'], n))
+    found = correlations(portfolio, names)
+    wide = max(map(len, names)) + 5
+
+    def cell(v, width=6):
+        text = ('-' if v is None else f'{v + 0.0:.2f}').rjust(width)
+        return style('31', text) if v is not None and v >= HIGH_CORRELATION else text
+
+    lines = ['', style.bold('Quali strategie si muovono insieme?'),
+             style.dim('correlazione fra i guadagni giornalieri: 0 indipendenti, 1 guadagnano e perdono insieme, sotto 0 si '
+                       'compensano'), '', ' ' * wide + ''.join(f'{i:>6}' for i in range(1, len(names)))]
+    for i, a in enumerate(names):
+        lines.append((f'{i + 1:>2} {a:<{wide - 3}}' + ''.join(cell(found[b, a][0]) for b in names[:i])).rstrip())
+    tickers = {n: portfolio.strategies[n]['ticker'] for n in names}
+    pairs = [(k, v) for k, v in found.items() if tickers[k[0]] != tickers[k[1]] and v[2] is not None]
+    pairs.sort(key=lambda kv: -(kv[1][0] or 0.0))
+    if pairs:
+        label = max(len(f'{a} e {b}') for (a, b), _ in pairs[:PAIRS_SHOWN]) + 2
+        lines += ['', 'Su titoli diversi, le coppie più legate',
+                  style.dim(f"{'':<{label}}{'sempre':>8}{'aperte insieme':>17}{'in quei giorni':>17}")]
+        lines += [f"{f'{a} e {b}':<{label}}{cell(always, 8)}{f'{share:.0%} dei giorni':>17}{cell(together, 17)}"
+                  for (a, b), (always, share, together) in pairs[:PAIRS_SHOWN]]
+        lines.append(style.dim('"sempre" conta anche i giorni in cui una delle due è ferma, e quindi abbassa il numero. '
+                               '"in quei giorni"\ndice cosa succede quando rischi su entrambe'))
+    return lines
+
+
 def ratio_text(p):
     return f'{ratio(p):.1f}' if ratio(p) < math.inf else '-'
 
@@ -409,7 +463,8 @@ def detail_lines(portfolio, names, whole, style, width, explained=()):
     if len(names) > 1:
         lines += advantage_table(portfolio, names, style, explained) \
             + return_lines(portfolio, names, style) + cascade_lines(portfolio, names, style, 'totale') \
-            + cascade_lines(portfolio, names, style, 'discesa')
+            + cascade_lines(portfolio, names, style, 'discesa') \
+            + correlation_lines(portfolio, names, style)
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]
