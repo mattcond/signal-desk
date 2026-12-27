@@ -2,7 +2,7 @@
 Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rigiocato insieme con il motore del servizio.
 
     python -m scripts.portfolio                                  # profilo, vantaggio di ogni strategia, composizione
-    python -m scripts.portfolio --add ID:15293 --add ID:9472     # queste regole di un'estrazione portano vantaggio?
+    python -m scripts.portfolio --add ID:SUIUSDC-15293           # queste regole di un'estrazione portano vantaggio?
     python -m scripts.portfolio --add cartella/NOME              # o con i tre file di una regola
     python -m scripts.portfolio --without SUI-1                  # come sarebbe senza
 
@@ -51,7 +51,7 @@ def candidate(text, rules_dir):
         folder, manifest, rule = activate.find(run_id, rule_id, rules_dir)
         recipe, event = (os.path.join(folder, rule['alpha_id'] + e) for e in ('.kpi_recipe.json', '.pkl'))
         with open(event, 'rb') as f:
-            return {**activate.parameters(run_id, manifest, rule), 'name': f"+{rule['alpha_id'].rsplit('-', 1)[-1]}",
+            return {**activate.parameters(run_id, manifest, rule), 'name': f"+{activate.short_id(manifest['symbol'], rule['alpha_id'])}",
                     'recipe': catalog.read_recipe(recipe), 'candidate': pickle.load(f)}
     folder, name = os.path.split(text)
     for extension in ('.yaml', '.pkl'):
@@ -59,8 +59,8 @@ def candidate(text, rules_dir):
     try:
         strategy = catalog.read_strategy(name, folder or '.')
     except FileNotFoundError:
-        raise ValueError(f"'{text}': non è estrazione:regola né un file {name}.yaml") from None
-    return {**strategy, 'name': f"+{name.rsplit('-', 1)[-1] if name.startswith('ALPHA-') else name}"}
+        raise ValueError(f"'{text}': non è estrazione:titolo-cifre né un file {name}.yaml") from None
+    return {**strategy, 'name': f"+{activate.short_id(strategy['ticker'], name) if name.startswith('ALPHA-') else name}"}
 
 
 class Portfolio:
@@ -454,7 +454,7 @@ def change_text(portfolio, base, added, removed, style, width):
 def build_parser():
     p = argparse.ArgumentParser(description="Profilo del portafoglio di strategie in strategies/.")
     p.add_argument('--add', action='append', default=[], metavar='REGOLA',
-                   help="confronta aggiungendo una regola: estrazione:regola, o il percorso dei suoi file (ripetibile)")
+                   help="confronta aggiungendo una regola: estrazione:titolo-cifre (ID:SUIUSDC-15293), o il percorso dei suoi file (ripetibile)")
     p.add_argument('--without', action='append', default=[], metavar='NOME', help="confronta togliendo una strategia")
     p.add_argument('--start', help="primo giorno, YYYY-MM-DD (predefinito: da quando ci sono candele per tutti i titoli)")
     p.add_argument('--end', help="ultimo giorno, YYYY-MM-DD")
@@ -491,13 +491,16 @@ def run(args, style, width):
     if unknown:
         raise ValueError(f"{', '.join(unknown)} non è fra le strategie attive: {', '.join(base) or 'nessuna'}")
     extra = [candidate(text, args.rules_dir) for text in args.add]
+    for i, s in enumerate(extra):
+        if any(all(o[k] == s[k] for k in activate.SAME_RULE) for o in extra[:i]):
+            raise ValueError(f"la regola {s['name'][1:]} è indicata due volte")
+        if s['name'] in [o['name'] for o in extra[:i]]:      # stesso id in due estrazioni diverse
+            s['name'] += f'#{i + 1}'
     added = [s['name'] for s in extra]
     for s in extra:
         same = next((a['name'] for a in active if all(a[k] == s[k] for k in activate.SAME_RULE)), None)
         if same and same not in args.without:
             raise ValueError(f"{s['name'][1:]} è già attiva come {same}")
-    if len(set(added)) < len(added):
-        raise ValueError("la stessa regola è indicata due volte")
     if not active and not extra:
         raise ValueError(f"nessuna strategia in {args.strategies_dir}")
     portfolio = Portfolio(active + extra, reader(args), to_ms(args.start), to_ms(args.end))

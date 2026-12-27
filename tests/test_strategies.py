@@ -87,7 +87,7 @@ class Base(unittest.TestCase):
 
 class ActivateTest(Base):
     def test_copia_i_tre_file_e_il_servizio_la_vede(self):
-        code, text = self.activate('run', '101', '--name', 'AAA-1')
+        code, text = self.activate('run', 'AAA-101', '--name', 'AAA-1')
         self.assertEqual(code, 0, text)
         self.assertEqual(sorted(os.listdir(self.strategies_dir)),
                          ['AAA-1.kpi_recipe.json', 'AAA-1.pkl', 'AAA-1.yaml'])
@@ -97,23 +97,37 @@ class ActivateTest(Base):
                          [('AAA-1', 0.01, 'run')])
 
     def test_errori_senza_lasciare_file(self):
-        self.activate('run', '101', '--name', 'AAA-1')
-        for argv, expected in ((('run', '101', '--name', 'altra'), 'già attiva come AAA-1'),
-                               (('run', '102', '--name', 'AAA-1'), 'esiste già una strategia AAA-1'),
-                               (('run', '102', '--name', '../x'), 'nome non valido'),
-                               (('run', '999'), "'999' non è nel catalogo"), (('boh', '1'), 'nessun catalogo')):
+        self.activate('run', 'AAA-101', '--name', 'AAA-1')
+        for argv, expected in ((('run', 'AAA-101', '--name', 'altra'), 'già attiva come AAA-1'),
+                               (('run', 'AAA-102', '--name', 'AAA-1'), 'esiste già una strategia AAA-1'),
+                               (('run', 'AAA-102', '--name', '../x'), 'nome non valido'),
+                               (('run', 'AAA-999'), "'AAA-999' non è nel catalogo"), (('boh', '1'), 'nessun catalogo')):
             code, text = self.activate(*argv)
             self.assertEqual(code, 1)
             self.assertIn(expected, text)
         os.remove(os.path.join(self.rules_dir, 'run', 'AAA', 'ALPHA-AAA-1D-1-102.kpi_recipe.json'))
-        self.assertEqual(self.activate('run', '102', '--name', 'AAA-2')[0], 1)
+        self.assertEqual(self.activate('run', 'AAA-102', '--name', 'AAA-2')[0], 1)
         self.assertEqual(catalog.names(self.strategies_dir), ['AAA-1'])
         self.assertEqual(len(os.listdir(self.strategies_dir)), 3)
 
+    def test_le_ultime_cifre_da_sole_non_bastano(self):
+        other = os.path.join(self.rules_dir, 'run', 'BBB')
+        shutil.copytree(os.path.join(self.rules_dir, 'run', 'AAA'), other)
+        with open(os.path.join(other, 'manifest.yaml'), 'w', encoding='utf-8') as f:
+            yaml.safe_dump({**self.manifest, 'symbol': 'BBB'}, f)
+        for tickers in ('AAA-101, BBB-101', 'BBB-101'):             # poi quella di AAA è stata scartata dal filtro
+            code, text = self.activate('run', '101', '--name', 'AAA-1')
+            self.assertEqual((code, catalog.names(self.strategies_dir)), (1, []))
+            self.assertIn(f'Nel catalogo di run: {tickers}', text)
+            shutil.rmtree(os.path.join(self.rules_dir, 'run', 'AAA'), ignore_errors=True)
+        self.assertIn('non è nel catalogo', self.activate('run', 'AAA-101')[1])
+        self.assertEqual(self.activate('run', 'BBB-101', '--name', 'B')[0], 0)
+        self.assertEqual(catalog.read_parameters('B', self.strategies_dir)['ticker'], 'BBB')
+
     def test_elenco_in_ordine_di_precedenza(self):
         self.assertIn('Nessuna strategia attiva', self.activate()[1])
-        self.activate('run', '101', '--name', 'AAA-1')
-        text = self.activate('run', '102', '--name', 'AAA-2')[1]
+        self.activate('run', 'AAA-101', '--name', 'AAA-1')
+        text = self.activate('run', 'AAA-102', '--name', 'AAA-2')[1]
         self.assertLess(text.index('\nAAA-2'), text.index('\nAAA-1'))
 
 
@@ -121,7 +135,7 @@ class CatalogTest(Base):
     def setUp(self):
         super().setUp()
         for short in self.events:
-            self.activate('run', short, '--name', f'AAA-{short}')
+            self.activate('run', f'AAA-{short}', '--name', f'AAA-{short}')
 
     def test_ogni_strategia_calcola_i_propri_indicatori(self):
         for strategy in catalog.load(self.strategies_dir)[0]['AAA']:

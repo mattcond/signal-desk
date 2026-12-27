@@ -273,7 +273,7 @@ def build_parser():
     p = argparse.ArgumentParser(description="Report nel terminale delle regole di un'estrazione.")
     p.add_argument('run_id', nargs='?', help="id dell'estrazione; senza: elenco")
     p.add_argument('--symbol', action='append', default=[], help="solo questi simboli (si può ripetere)")
-    p.add_argument('--rule', help="dettaglio di una regola: id intero o ultime cifre")
+    p.add_argument('--rule', help="dettaglio di una regola: id intero, titolo e ultime cifre (SUIUSDC-15293) o solo le ultime cifre")
     p.add_argument('--all', action='store_true', help="anche le regole scartate dal filtro sull'holdout (✗)")
     p.add_argument('--years', action='store_true', help="rendimento medio e operazioni anno per anno")
     p.add_argument('--sort', default='solid-ho', choices=list(SORTS),
@@ -305,10 +305,12 @@ def main(argv=None):
 
     if args.rule:
         found = [(s, r, d) for s, d in data.items() for r in d['rules']
-                 if args.rule in (r['alpha_id'], short_id(r['alpha_id']))]
+                 if args.rule in (r['alpha_id'], short_id(r['alpha_id']), f"{s}-{short_id(r['alpha_id'])}")]
         if not found:
             print(f"Errore: nessuna regola '{args.rule}' in {args.run_id}", file=sys.stderr)
             return 1
+        if len(found) > 1:
+            print(f"Attenzione: '{args.rule}' è su {len(found)} titoli. Per una sola: --rule {found[0][0]}-{args.rule}")
         print('\n'.join(detail_text(s, r, d, style) for s, r, d in found))
         return 0
     if args.sort.startswith('solid') and not any(d['trades'] for d in data.values()):
@@ -317,7 +319,7 @@ def main(argv=None):
     print(summary_text(args.run_id, data, style))
     for symbol, d in data.items():
         print(rules_text(symbol, d, args, style))
-    print(style.dim('\n● attiva   ✗ scartata   * holdout   Dettaglio di una regola: --rule <id>'))
+    print(style.dim('\n● attiva   ✗ scartata   * holdout   Dettaglio di una regola: --rule <titolo>-<id>'))
     return 0
 
 
