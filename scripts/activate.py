@@ -5,10 +5,17 @@ Attiva una regola di un'estrazione: ne copia i tre file in strategies/, con il n
     python -m scripts.activate ID SUIUSDC-15293 --name SUI-3   # titolo e ultime cifre della regola
 
 Le ultime cifre da sole non bastano: la stessa estrazione può averle su più titoli.
+    python -m scripts.activate --trades                        # ricostruisce strategies/trades.csv
+
 Vale dal giro successivo, senza riavvii. Per spegnere una strategia, togliere i suoi tre file da strategies/.
+
+--trades rigioca sulle candele tutte le strategie che trova in strategies/, comunque ci siano arrivate, e riscrive da zero
+trades.csv: una riga per operazione, con `mode` "sola" (la strategia senza le altre) o "portafoglio" (tutte insieme, con il
+limite per titolo e le precedenze del servizio). Sono operazioni simulate: quelle vere restano nel database.
 """
 
 import argparse
+import csv
 import glob
 import os
 import re
@@ -18,6 +25,7 @@ import sys
 import yaml
 
 from signal_desk import catalog
+from signal_desk.clock import local
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$')
@@ -100,6 +108,67 @@ def activate(run_id, rule_id, name, rules_dir, strategies_dir):
     return name
 
 
+TRADES = 'trades.csv'
+COLUMNS = ('strategy', 'symbol', 'mode', 'date', 'closed', 'entry', 'exit', 'net', 'target_hit')
+
+
+def rebuild_trades(strategies_dir, read):
+    """
+    Riscrive trades.csv con le operazioni di tutte le strategie della cartella. Se qualcosa va storto il file di prima resta
+    com'era. Restituisce le righe.
+    """
+    from scripts import portfolio                        # portfolio usa questo modulo
+    strategies, _ = catalog.load(strategies_dir)
+    rows = []
+    for symbol in sorted(strategies):                    # un titolo alla volta: ognuno con tutta la sua storia
+        own = portfolio.Portfolio(strategies[symbol], read)
+        names = sorted(s['name'] for s in strategies[symbol])
+        for mode, group in [('sola', [n]) for n in names] + [('portafoglio', names)]:
+            for r in own.operations(group):
+                closed, net = r['exit_time'] is not None, portfolio.net(r)     # net è None anche se alla
+                known = net is not None                                         # scadenza mancavano le candele
+                rows.append({'strategy': r['rule_id'], 'symbol': symbol, 'mode': mode,
+                             'date': f"{local(r['entry_time']):%Y-%m-%d}",
+                             'closed': f"{local(r['exit_time']):%Y-%m-%d}" if closed else '',
+                             'entry': round(r['entry_price'], 10), 'exit': round(r['exit_price'], 10) if known else '',
+                             'net': round(net, 6) if known else '',
+                             'target_hit': r['state'] == 'CHIUSA_TARGET' if known else ''})
+    rows.sort(key=lambda r: (r['strategy'], r['mode'] != 'sola', r['date']))
+    path = os.path.join(strategies_dir, TRADES)
+    with open(path + '.tmp', 'w', encoding='utf-8', newline='') as f:
+        writer = csv.DictWriter(f, COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(path + '.tmp', path)
+    return rows
+
+
+def trades_text(rows, names):
+    """Per ogni strategia: quante operazioni e quanto rendono, da sola e nel portafoglio."""
+    wide = max([10, *map(len, names)]) + 2
+    lines = [f"{'strategia':<{wide}}{'da sola':>10}{'somma':>8}{'nel portaf.':>14}{'somma':>8}  {'ultima':<12}aperte"]
+    for name in names:
+        own = {m: [r for r in rows if r['strategy'] == name and r['mode'] == m] for m in ('sola', 'portafoglio')}
+        alone, together = own['sola'], own['portafoglio']
+        total = [sum(r['net'] for r in group if r['net'] != '') for group in (alone, together)]
+        last = max((r['date'] for r in alone), default='-')
+        lines.append(f"{name:<{wide}}{len(alone):>10}{total[0]:>+8.0%}{len(together):>14}{total[1]:>+8.0%}  {last:<12}"
+                     f"{sum(not r['closed'] for r in together) or '-'}")
+    return '\n'.join(lines)
+
+
+def trades_note(strategies_dir, names):
+    """Un avviso se trades.csv non corrisponde più alle strategie della cartella."""
+    try:
+        with open(os.path.join(strategies_dir, TRADES), encoding='utf-8', newline='') as f:
+            found = {r['strategy'] for r in csv.DictReader(f)}
+    except FileNotFoundError:
+        return []
+    changes = [f"{word} {', '.join(sorted(group))}" for word, group in (('manca', set(names) - found),
+                                                                        ('non è più attiva', found - set(names))) if group]
+    return [f"{TRADES} non è allineato ({'; '.join(changes)}): rilancia con --trades"] if changes else []
+
+
 def listing(strategies_dir):
     wide = max([10, *map(len, catalog.names(strategies_dir))]) + 2
     lines = [f"{'strategia':<{wide}}{'titolo':<12}{'ingresso':<14}{'target':>8}{'giorni':>8}{'walk-fwd':>10}  condizione"]
@@ -109,6 +178,7 @@ def listing(strategies_dir):
             entry = 'mercato' if s['entry_mode'] == 'market' else f"limite -{s['buy_drop_pct']:.1%}"
             lines.append(f"{s['name']:<{wide}}{symbol:<12}{entry:<14}{s['sell_pct']:>8.1%}{s['target_h'] + 1:>8}"
                          f"{s['walk_forward_expectancy']:>+10.2%}  {s['expression']}")
+    notes = notes + trades_note(strategies_dir, [s['name'] for group in strategies.values() for s in group])
     if len(lines) == 1:
         lines = [f"Nessuna strategia attiva in {strategies_dir}"]
     return '\n'.join(lines + [f'Attenzione. {n}' for n in notes])
@@ -121,16 +191,28 @@ def main(argv=None):
     p.add_argument('--name', help="nome della strategia, per esempio SUI-3 (predefinito: l'id della regola)")
     p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
     p.add_argument('--strategies-dir', default=catalog.STRATEGIES_DIR)
+    p.add_argument('--trades', action='store_true',
+                   help="ricostruisce trades.csv con le operazioni di tutte le strategie presenti nella cartella")
+    p.add_argument('--csv', help="con --trades: candele da un CSV invece che dal database")
+    p.add_argument('--candle-table', help="con --trades: tabella delle candele (predefinita: CANDLE_TABLE in .env)")
     args = p.parse_args(argv)
+    if (args.csv or args.candle_table) and not args.trades:
+        p.error("--csv e --candle-table servono solo con --trades")
     if args.run_id and not args.rule:
         p.error("indica anche la regola da attivare")
     try:
         if args.run_id:
             print(f"Attivata {activate(args.run_id, args.rule, args.name, args.rules_dir, args.strategies_dir)}\n")
+        if args.trades:
+            from scripts import portfolio
+            rows = rebuild_trades(args.strategies_dir, portfolio.reader(args))
+            names = [s['name'] for group in catalog.load(args.strategies_dir)[0].values() for s in group]
+            print(f"{trades_text(rows, sorted(names))}\n\nRicostruito {os.path.join(args.strategies_dir, TRADES)}: "
+                  f"{len(rows)} operazioni\n")
         print(listing(args.strategies_dir))
     except BrokenPipeError:                              # per esempio `| head`
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-    except (ValueError, OSError) as e:
+    except Exception as e:                               # parametri, file o database
         print(f"Errore: {e}", file=sys.stderr)
         return 1
     return 0

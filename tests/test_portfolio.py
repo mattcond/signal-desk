@@ -1,15 +1,17 @@
 """scripts/simulation.py e scripts/portfolio.py su candele costruite a mano: prezzi piatti a 100 salvo i movimenti scritti."""
 
 import argparse
+import csv
 import os
 import re
+import tempfile
 import unittest
 from unittest import mock
 
 import numpy as np
 import pandas as pd
 
-from scripts import portfolio, simulation
+from scripts import activate, portfolio, simulation
 from scripts.report import Style
 from signal_desk.clock import DAY_MS as DAY, HOUR_MS as HOUR
 
@@ -193,6 +195,53 @@ class Advantage(Base):
     def test_valore_annuo(self):
         p = self.build([strategy('A', 2)])                                         # 60 giorni
         self.assertAlmostEqual(portfolio.per_year(p, 0.60), 0.01 * 365.25)
+
+
+class Trades(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder, self.path = folder.name, os.path.join(folder.name, 'trades.csv')
+        moves = {START + 4 * DAY: {'high': 111.0}}
+        self.read = lambda symbol, timeframe: frame(DAY) if timeframe == '1d' else frame(HOUR, moves)
+
+    def rebuild(self, *strategies, read=None):
+        groups = {}
+        for s in strategies:
+            groups.setdefault(s['ticker'], []).append(s)
+        with mock.patch.object(activate.catalog, 'load', return_value=(groups, [])):
+            activate.rebuild_trades(self.folder, read or self.read)
+        with open(self.path, encoding='utf-8', newline='') as f:
+            return [(r['strategy'], r['mode'], r['date'], r['closed'], r['net']) for r in csv.DictReader(f)]
+
+    def test_da_sola_e_nel_portafoglio(self):
+        rows = self.rebuild(strategy('A', 2), strategy('B', 2, 20, 58, walk_forward_expectancy=0.02))
+        self.assertEqual(rows, [('A', 'sola', '2026-01-04', '2026-01-05', '0.1'),            # nel portafoglio passa B
+                                ('B', 'sola', '2026-01-04', '2026-01-05', '0.1'),
+                                ('B', 'sola', '2026-01-22', '2026-01-24', '0.0'),
+                                ('B', 'sola', '2026-03-01', '', ''),                          # ancora aperta
+                                ('B', 'portafoglio', '2026-01-04', '2026-01-05', '0.1'),
+                                ('B', 'portafoglio', '2026-01-22', '2026-01-24', '0.0'),
+                                ('B', 'portafoglio', '2026-03-01', '', '')])
+        last = self.rebuild(strategy('B', 57))[0]                    # scade dove finiscono le candele: niente prezzo
+        self.assertEqual((last[2], last[4]), ('2026-02-28', ''))
+
+    def test_segue_la_cartella(self):
+        self.rebuild(strategy('A', 2), strategy('B', 10, ticker='BBB'))
+        self.assertEqual(activate.trades_note(self.folder, ['A', 'B']), [])
+        self.assertIn('manca C; non è più attiva B', activate.trades_note(self.folder, ['A', 'C'])[0])
+        self.assertEqual({r[0] for r in self.rebuild(strategy('A', 2))}, {'A'})
+        self.assertEqual(self.rebuild(), [])
+        os.remove(self.path)
+        self.assertEqual(activate.trades_note(self.folder, ['A']), [])                       # chi non lo usa non vede avvisi
+
+    def test_un_errore_lascia_il_file_di_prima(self):
+        before = self.rebuild(strategy('A', 2))
+        with self.assertRaisesRegex(ValueError, 'mancano le candele'):
+            self.rebuild(strategy('A', 2), read=lambda symbol, timeframe: frame(DAY).iloc[:0])
+        with open(self.path, encoding='utf-8') as f:
+            self.assertEqual(len(f.readlines()), len(before) + 1)
+        self.assertEqual(os.listdir(self.folder), ['trades.csv'])
 
 
 class Text(Base):

@@ -102,6 +102,9 @@ docker compose exec signal_desk python -m scripts.activate                      
 - Per spegnerne una, togliere i suoi tre file dalla cartella. Vale dal giro successivo, senza riavvii, e le operazioni
   già aperte non cambiano.
 - Ogni strategia calcola i propri indicatori: aggiungerne una non richiede di modificare le altre.
+- `scripts.activate --trades` rigioca le strategie presenti in `strategies/` e riscrive `strategies/trades.csv`: le operazioni
+  simulate di ognuna, da sola e nel portafoglio. Va rilanciato dopo aver copiato o tolto dei file a mano; se non è allineato,
+  l'elenco lo segnala.
 - Una regola si indica con titolo e ultime cifre: le cifre da sole possono ripetersi su più titoli della stessa estrazione.
 - Si possono anche copiare a mano i tre file scritti da forgedge, con lo stesso nome. Senza `walk_forward_expectancy` nel
   `.yaml`, la strategia cede la precedenza alle altre dello stesso titolo.
