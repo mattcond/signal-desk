@@ -76,7 +76,7 @@ Per leggere i risultati nel terminale:
 docker compose exec signal_desk python -m scripts.report                    # elenco delle estrazioni
 docker compose exec signal_desk python -m scripts.report <run>              # riepilogo e regole nel catalogo
 docker compose exec signal_desk python -m scripts.report <run> --years      # rendimenti anno per anno
-docker compose exec signal_desk python -m scripts.report <run> --rule 12592 # dettaglio di una regola
+docker compose exec signal_desk python -m scripts.report <run> --rule DOGEUSDC-12592   # dettaglio di una regola
 ```
 
 Gli stessi dati sono nei file:
@@ -95,13 +95,14 @@ Gli stessi dati sono nei file:
 (`.yaml`) e i soli indicatori che le servono (`.kpi_recipe.json`). Il servizio legge solo questa cartella.
 
 ```bash
-docker compose exec signal_desk python -m scripts.activate <run> 15293 --name SUI-3    # attiva una regola
+docker compose exec signal_desk python -m scripts.activate <run> SUIUSDC-15293 --name SUI-3    # attiva una regola
 docker compose exec signal_desk python -m scripts.activate                             # elenco, in ordine di precedenza
 ```
 
 - Per spegnerne una, togliere i suoi tre file dalla cartella. Vale dal giro successivo, senza riavvii, e le operazioni
   già aperte non cambiano.
 - Ogni strategia calcola i propri indicatori: aggiungerne una non richiede di modificare le altre.
+- Una regola si indica con titolo e ultime cifre: le cifre da sole possono ripetersi su più titoli della stessa estrazione.
 - Si possono anche copiare a mano i tre file scritti da forgedge, con lo stesso nome. Senza `walk_forward_expectancy` nel
   `.yaml`, la strategia cede la precedenza alle altre dello stesso titolo.
 
@@ -109,7 +110,7 @@ docker compose exec signal_desk python -m scripts.activate                      
 
 ```bash
 docker compose exec signal_desk python -m scripts.portfolio                      # profilo, vantaggio di ogni strategia, composizione
-docker compose exec signal_desk python -m scripts.portfolio --add <run>:15293    # una regola porta vantaggio? se no, perché?
+docker compose exec signal_desk python -m scripts.portfolio --add <run>:SUIUSDC-15293    # una regola porta vantaggio? se no, perché?
 docker compose exec signal_desk python -m scripts.portfolio --without SUI-1      # o togliendola
 ```
 

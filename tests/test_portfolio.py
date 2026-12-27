@@ -213,6 +213,19 @@ class Text(Base):
         only = portfolio.change_text(p, ['A'], [], ['A'], Style(False), 120)       # non resta nulla da dettagliare
         self.assertNotIn('Il portafoglio senza', only)
 
+    def test_candidate_con_lo_stesso_id(self):
+        def names(*found):
+            args = argparse.Namespace(strategies_dir='x', rules_dir='x', csv=None, candle_table=None, start=None, end=None,
+                                      limit=None, add=['x'] * len(found), without=[])
+            with mock.patch.object(portfolio.catalog, 'load', return_value=({}, [])), \
+                    mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
+                    mock.patch.object(portfolio, 'candidate', side_effect=found):
+                return re.findall(r'^con (\S+) ', portfolio.run(args, Style(False), 120), re.M)[:3]      # la prima tabella
+        self.assertEqual(names(strategy('+AAA-7', 5), strategy('+BBB-7', 5, ticker='BBB')), ['+AAA-7', '+BBB-7', 'tutte'])
+        self.assertEqual(names(strategy('+AAA-7', 5, expression='x'), strategy('+AAA-7', 9)), ['+AAA-7', '+AAA-7#2', 'tutte'])
+        with self.assertRaisesRegex(ValueError, 'AAA-7 è indicata due volte'):
+            names(strategy('+AAA-7', 5), strategy('+AAA-7', 5))
+
     def test_errori(self):
         def call(**over):
             args = {'strategies_dir': 'x', 'rules_dir': 'x', 'csv': None, 'candle_table': None, 'start': None, 'end': None,

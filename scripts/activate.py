@@ -2,8 +2,9 @@
 Attiva una regola di un'estrazione: ne copia i tre file in strategies/, con il nome scelto.
 
     python -m scripts.activate                                 # strategie attive
-    python -m scripts.activate ID 15293 --name SUI-3           # bastano le ultime cifre della regola
+    python -m scripts.activate ID SUIUSDC-15293 --name SUI-3   # titolo e ultime cifre della regola
 
+Le ultime cifre da sole non bastano: la stessa estrazione può averle su più titoli.
 Vale dal giro successivo, senza riavvii. Per spegnere una strategia, togliere i suoi tre file da strategies/.
 """
 
@@ -23,23 +24,33 @@ NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$')
 SAME_RULE = ('ticker', 'expression', 'entry_mode', 'buy_drop_pct', 'sell_pct', 'target_h')
 
 
+def short_id(ticker, alpha_id):
+    """L'id corto di una regola: unico in un'estrazione solo insieme al titolo."""
+    return f"{ticker}-{alpha_id.rsplit('-', 1)[-1]}"
+
+
 def find(run_id, rule_id, rules_dir):
-    """(cartella, manifest, regola) nel catalogo dell'estrazione. Solleva ValueError se non è una sola."""
+    """(cartella, manifest, regola) nel catalogo dell'estrazione. `rule_id`: id intero, o titolo-ultime cifre."""
     paths = sorted(glob.glob(os.path.join(rules_dir, run_id, '*', 'manifest.yaml')))
     if not paths:
         raise ValueError(f"nessun catalogo per l'estrazione '{run_id}' in {rules_dir}")
-    found = []
+    found, digits = [], []
     for path in paths:
         with open(path, encoding='utf-8') as f:
             manifest = yaml.safe_load(f)
-        found += [(os.path.dirname(path), manifest, r) for r in manifest['rules']
-                  if rule_id in (r['alpha_id'], r['alpha_id'].rsplit('-', 1)[-1])]
+        for r in manifest['rules']:
+            short = short_id(manifest['symbol'], r['alpha_id'])
+            if rule_id in (r['alpha_id'], short):
+                found.append((os.path.dirname(path), manifest, r))
+            elif rule_id == r['alpha_id'].rsplit('-', 1)[-1]:
+                digits.append(short)
+    if not found and rule_id.isdigit():
+        # anche se nel catalogo è una sola: quella che si cercava può essere stata scartata, e questa è di un altro titolo
+        raise ValueError(f"indica anche il titolo, per esempio SUIUSDC-{rule_id}: le ultime cifre possono ripetersi su più "
+                         f"titoli. Nel catalogo di {run_id}: {', '.join(digits) or 'nessuna'}")
     if not found:
         raise ValueError(f"la regola '{rule_id}' non è nel catalogo di {run_id}. Se è stata scartata dal filtro "
                          "sull'holdout, rifare l'estrazione con --no-holdout-filter")
-    if len(found) > 1:
-        raise ValueError(f"più regole finiscono con '{rule_id}': {', '.join(r['alpha_id'] for _, _, r in found)}. "
-                         "Usa l'id intero")
     return found[0]
 
 
@@ -106,7 +117,7 @@ def listing(strategies_dir):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Attiva una regola di un'estrazione, copiandola in strategies/.")
     p.add_argument('run_id', nargs='?', help="estrazione; senza: elenco delle strategie attive")
-    p.add_argument('rule', nargs='?', help="id della regola, o le ultime cifre")
+    p.add_argument('rule', nargs='?', help="id della regola, o titolo e ultime cifre: SUIUSDC-15293")
     p.add_argument('--name', help="nome della strategia, per esempio SUI-3 (predefinito: l'id della regola)")
     p.add_argument('--rules-dir', default=os.path.join(ROOT, 'rules'))
     p.add_argument('--strategies-dir', default=catalog.STRATEGIES_DIR)
