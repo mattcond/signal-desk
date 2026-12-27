@@ -244,6 +244,46 @@ class Trades(unittest.TestCase):
         self.assertEqual(os.listdir(self.folder), ['trades.csv'])
 
 
+class MarketFit(Base):
+    """AAA cambia prezzo ogni giorno; le operazioni durano un giorno e non prendono mai il target, salvo dove scritto."""
+
+    def fit(self, days, path, **over):
+        level, moves = 100.0, {}
+        for i, change in enumerate(path):
+            level *= 1 + change
+            moves[START + i * DAY + 12 * HOUR] = {'da qui': level}
+        p = self.build([strategy('A', *days, **{'target_h': 0, 'sell_pct': 9.0, **over})], {'AAA': moves})
+        return portfolio.market_fit(p, 'A'), p
+
+    def test_comprare_sempre_e_tenere_e_il_mercato(self):
+        path = np.random.default_rng(1).normal(0.01, 0.03, DAYS)
+        fit, _ = self.fit(range(1, 55), path)
+        self.assertAlmostEqual(fit['beta'], 1.0, places=6)
+        self.assertAlmostEqual(fit['alpha'], 0.0, delta=0.002)
+        self.assertLess(abs(fit['alpha_t']), 2)
+
+    def test_scegliere_i_giorni_buoni_e_alpha(self):
+        path = np.random.default_rng(1).normal(0.0, 0.03, DAYS)
+        good = [d for d in range(1, 55) if path[d + 1] > 0]                   # il movimento arriva dopo l'acquisto
+        fit, _ = self.fit(good, path)
+        self.assertAlmostEqual(fit['beta'], 1.0, places=6)
+        self.assertGreater(fit['alpha'], 0.015)
+        self.assertGreater(fit['alpha_t'], 2)
+
+    def test_target_sempre_preso_non_segue_il_mercato(self):
+        path = np.random.default_rng(1).normal(0.05, 0.01, DAYS)
+        fit, p = self.fit(range(1, 55), path, sell_pct=0.01)
+        self.assertAlmostEqual(fit['beta'], 0.0, places=6)
+        self.assertAlmostEqual(fit['alpha'], 0.01, places=6)
+        text = '\n'.join(portfolio.advantage_table(p, ['A'], Style(False)))
+        self.assertRegex(text, r'A +\+1\.0%\* +0\.00')
+
+    def test_poche_operazioni(self):
+        fit, p = self.fit([3, 9], [0.01] * DAYS)
+        self.assertIsNone(fit)
+        self.assertRegex('\n'.join(portfolio.advantage_table(p, ['A'], Style(False))), r'\nA +- +- ')
+
+
 class Correlation(Base):
     def setUp(self):
         # AAA e BBB fanno lo stesso percorso, CCC quello opposto
