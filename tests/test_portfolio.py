@@ -244,16 +244,61 @@ class Trades(unittest.TestCase):
         self.assertEqual(os.listdir(self.folder), ['trades.csv'])
 
 
+class Correlation(Base):
+    def setUp(self):
+        # AAA e BBB fanno lo stesso percorso, CCC quello opposto
+        path = [0, 3, -2, 4, 1, -3, 5, 0, 2, -4] * 5
+        def moves(sign):
+            return {START + (3 + i) * DAY: {'da qui': 100.0 + sign * v} for i, v in enumerate(path)}
+        self.hourly = {'AAA': moves(1), 'BBB': moves(1), 'CCC': moves(-1)}
+
+    def open_long(self, name, day, ticker, days=30):
+        return strategy(name, day, ticker=ticker, target_h=days, sell_pct=9.0)
+
+    def test_stesso_percorso_opposto_e_mai_insieme(self):
+        p = self.build([self.open_long('A', 2, 'AAA'), self.open_long('B', 2, 'BBB'), self.open_long('C', 2, 'CCC'),
+                        self.open_long('D', 40, 'BBB', days=5), strategy('E', ticker='CCC')], self.hourly)
+        found = portfolio.correlations(p, ['A', 'B', 'C', 'D', 'E'])
+        for pair, expected in ((('A', 'B'), 1.0), (('A', 'C'), -1.0)):
+            always, share, together = found[pair]
+            self.assertAlmostEqual(always, expected, places=1)
+            self.assertAlmostEqual(together, expected, places=1)
+            self.assertAlmostEqual(share, 31 / 60, delta=0.03)
+        self.assertEqual(found['A', 'D'][1:], (0.0, None))                 # mai aperte insieme
+        self.assertEqual(found['A', 'E'], (None, 0.0, None))               # E non ha mai operato
+
+    def test_ferma_quasi_sempre_nasconde_il_legame(self):
+        p = self.build([self.open_long('A', 2, 'AAA', days=45), self.open_long('B', 2, 'BBB', days=21)], self.hourly)
+        always, _, together = portfolio.correlations(p, ['A', 'B'])['A', 'B']
+        self.assertLess(always, together - 0.1)
+
+    def test_testo(self):
+        p = self.build([self.open_long('A', 2, 'AAA'), self.open_long('B', 2, 'BBB'), self.open_long('Z', 2, 'AAA')],
+                       self.hourly)
+        text = '\n'.join(portfolio.correlation_lines(p, ['A', 'B', 'Z'], Style(False)))
+        self.assertRegex(text, r' 1 A\n 2 Z +1\.00\n 3 B +1\.00 +1\.00\n')      # prima le strategie dello stesso titolo
+        self.assertRegex(text, r'A e B +1\.00 +5\d% dei giorni +1\.00')
+        self.assertNotIn('A e Z', text)
+
+
 class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
-        for expected in ('Da dove vengono i', 'Come si arriva al totale', 'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
+        self.assertNotIn(': porta vantaggio?', text)
+        self.assertIn('rende poco: guadagna poco già da sola', text)                 # gli esiti restano comprensibili
+        self.assertIn('con --extended', text)
+        text = portfolio.main_text(p, ['A', 'B'], Style(False), 120, extended=True)
+        self.assertIn('\nVantaggio, strategia per strategia\n', text)
+        for expected in ('Da dove vengono i', 'Come si arriva al totale', 'Quali strategie si muovono insieme?',
+                         'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
         self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine
-        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
+        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120, extended=True)
         self.assertEqual(text.count('+N su AAA: porta vantaggio?'), 1)               # già spiegata in cima
+        short = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
+        self.assertEqual(short.count(': porta vantaggio?'), 1)                       # la candidata si spiega sempre
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
         self.assertTrue(text.startswith('+N su AAA: porta vantaggio? no: rende poco'))
         detail = text[text.index('Il portafoglio senza B e con +N'):]
@@ -265,7 +310,7 @@ class Text(Base):
     def test_candidate_con_lo_stesso_id(self):
         def names(*found):
             args = argparse.Namespace(strategies_dir='x', rules_dir='x', csv=None, candle_table=None, start=None, end=None,
-                                      limit=None, add=['x'] * len(found), without=[])
+                                      limit=None, extended=False, add=['x'] * len(found), without=[])
             with mock.patch.object(portfolio.catalog, 'load', return_value=({}, [])), \
                     mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
                     mock.patch.object(portfolio, 'candidate', side_effect=found):
@@ -278,7 +323,7 @@ class Text(Base):
     def test_errori(self):
         def call(**over):
             args = {'strategies_dir': 'x', 'rules_dir': 'x', 'csv': None, 'candle_table': None, 'start': None, 'end': None,
-                    'limit': None, 'add': [], 'without': [], **over}
+                    'limit': None, 'extended': False, 'add': [], 'without': [], **over}
             with mock.patch.object(portfolio.catalog, 'load', return_value=({'AAA': [strategy('A', 2)]}, [])), \
                     mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
                     mock.patch.object(portfolio, 'candidate', return_value=strategy('+N', 5, expression='A')):

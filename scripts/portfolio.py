@@ -4,6 +4,7 @@ Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rig
     python -m scripts.portfolio                                  # profilo, vantaggio di ogni strategia, composizione
     python -m scripts.portfolio --add ID:SUIUSDC-15293           # queste regole di un'estrazione portano vantaggio?
     python -m scripts.portfolio --add cartella/NOME              # o con i tre file di una regola
+    python -m scripts.portfolio --extended                       # anche la spiegazione, strategia per strategia
     python -m scripts.portfolio --without SUI-1                  # come sarebbe senza
 
 Le candele vengono dal database (--env-file .env con uv) o da --csv, come per l'estrazione.
@@ -13,6 +14,7 @@ ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee compr
 """
 
 import argparse
+import itertools
 import math
 import os
 import pickle
@@ -32,6 +34,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAR_WIDTH = 28
 MIN_GAIN = 0.10              # quanto deve aggiungere una strategia, in totale sul periodo, per portare vantaggio
 RATIO_TOLERANCE = 0.01       # totale/discesa è peggiorato solo oltre questa quota
+HIGH_CORRELATION = 0.5       # da qui in su due strategie sono quasi la stessa scommessa
+MIN_DAYS_TOGETHER = 20       # con meno giorni la correlazione non dice nulla
+PAIRS_SHOWN = 8
+DETAIL_TITLE = 'Vantaggio, strategia per strategia'
 VERDICTS = {
     '': 'aggiunge in più di metà degli anni, senza peggiorare totale/discesa',
     'rende poco': 'guadagna poco già da sola',
@@ -332,14 +338,64 @@ def cascade_lines(portfolio, names, style, what):
     return lines + [f"{'portafoglio':<{wide}}{'':>18}{before:>10.0%}   {bar(0.0, before, low, high)}".rstrip()]
 
 
+def correlations(portfolio, names):
+    """
+    Quanto si muovono insieme i guadagni giornalieri di ogni coppia, ogni strategia presa da sola:
+    {(a, b): (correlazione, quota di giorni in cui sono aperte insieme, correlazione in quei soli giorni)}. None: non si
+    può calcolare, o i giorni insieme sono meno di MIN_DAYS_TOGETHER.
+    """
+    def pearson(x, y):
+        return float(np.corrcoef(x, y)[0, 1]) if x.std() > 1e-12 and y.std() > 1e-12 else None
+
+    gains, is_open = {}, {}
+    for n in names:
+        value, count = portfolio.equity(portfolio.operations([n]))
+        gains[n] = np.diff(np.append(0.0, value))
+        is_open[n] = np.append(False, count[:-1] > 0)        # il guadagno di oggi è di chi era aperto da ieri
+    out = {}
+    for a, b in itertools.combinations(names, 2):
+        both = is_open[a] & is_open[b]
+        together = pearson(gains[a][both], gains[b][both]) if both.sum() >= MIN_DAYS_TOGETHER else None
+        out[a, b] = pearson(gains[a], gains[b]), float(both.mean()), together
+    return out
+
+
+def correlation_lines(portfolio, names, style):
+    names = sorted(names, key=lambda n: (portfolio.strategies[n]['ticker'], n))
+    found = correlations(portfolio, names)
+    wide = max(map(len, names)) + 5
+
+    def cell(v, width=6):
+        text = ('-' if v is None else f'{v + 0.0:.2f}').rjust(width)
+        return style('31', text) if v is not None and v >= HIGH_CORRELATION else text
+
+    lines = ['', style.bold('Quali strategie si muovono insieme?'),
+             style.dim('correlazione fra i guadagni giornalieri: 0 indipendenti, 1 guadagnano e perdono insieme, sotto 0 si '
+                       'compensano'), '', ' ' * wide + ''.join(f'{i:>6}' for i in range(1, len(names)))]
+    for i, a in enumerate(names):
+        lines.append((f'{i + 1:>2} {a:<{wide - 3}}' + ''.join(cell(found[b, a][0]) for b in names[:i])).rstrip())
+    tickers = {n: portfolio.strategies[n]['ticker'] for n in names}
+    pairs = [(k, v) for k, v in found.items() if tickers[k[0]] != tickers[k[1]] and v[2] is not None]
+    pairs.sort(key=lambda kv: -(kv[1][0] or 0.0))
+    if pairs:
+        label = max(len(f'{a} e {b}') for (a, b), _ in pairs[:PAIRS_SHOWN]) + 2
+        lines += ['', 'Su titoli diversi, le coppie più legate',
+                  style.dim(f"{'':<{label}}{'sempre':>8}{'aperte insieme':>17}{'in quei giorni':>17}")]
+        lines += [f"{f'{a} e {b}':<{label}}{cell(always, 8)}{f'{share:.0%} dei giorni':>17}{cell(together, 17)}"
+                  for (a, b), (always, share, together) in pairs[:PAIRS_SHOWN]]
+        lines.append(style.dim('"sempre" conta anche i giorni in cui una delle due è ferma, e quindi abbassa il numero. '
+                               '"in quei giorni"\ndice cosa succede quando rischi su entrambe'))
+    return lines
+
+
 def ratio_text(p):
     return f'{ratio(p):.1f}' if ratio(p) < math.inf else '-'
 
 
-def advantage_table(portfolio, names, style, explained=()):
+def advantage_table(portfolio, names, style, extended=False, explained=()):
     """
-    Ogni strategia giudicata come se fosse la nuova, rispetto a tutte le altre: la tabella e poi, nello stesso ordine, la
-    spiegazione di ogni esito. `explained`: quelle già spiegate sopra.
+    Ogni strategia giudicata come se fosse la nuova, rispetto a tutte le altre. Con `extended` segue, nello stesso ordine,
+    la spiegazione di ogni esito, tranne per quelle in `explained`, già spiegate sopra.
     """
     found = {n: advantage(portfolio, n, [o for o in names if o != n]) for n in names}
     years = list(found[names[0]]['years'])
@@ -362,9 +418,15 @@ def advantage_table(portfolio, names, style, explained=()):
                                for v in a['years'].values()) + f"  │ {verdict(a, style)}")
     lines.append(style.dim(f'sì: aggiunge almeno {MIN_GAIN:.0%} in totale, in più di metà degli anni, senza peggiorare '
                            'totale/discesa'))
-    for n, a in ranked:
-        if n not in explained:
-            lines += ['', *advantage_text(portfolio, n, a, style)]
+    if not extended:
+        reasons = dict.fromkeys(a['why'] for _, a in ranked if a['why'])
+        return lines + [style.dim(f'{why}: {VERDICTS[why]}') for why in reasons] \
+            + [style.dim(f'"{DETAIL_TITLE}": con --extended')]
+    left = [(n, a) for n, a in ranked if n not in explained]
+    if left:
+        lines += ['', style.bold(DETAIL_TITLE)]
+    for n, a in left:
+        lines += ['', *advantage_text(portfolio, n, a, style)]
     return lines
 
 
@@ -399,7 +461,7 @@ def advantage_text(portfolio, name, a, style):
             f"    {pct(a['gain']):>6}  aggiunge, con {a['n_own']} operazioni nel portafoglio"]
 
 
-def detail_lines(portfolio, names, whole, style, width, explained=()):
+def detail_lines(portfolio, names, whole, style, width, extended=False, explained=()):
     """Di cosa è fatto un portafoglio: rischi, vantaggio di ogni strategia, composizione e settimane peggiori."""
     lines = [f"operazione peggiore {pct(whole['worst'], 1)} · mese peggiore {whole['worst_month']} "
              f"({pct(whole['months'][whole['worst_month']])}) · servono fino a {whole['max_open']} importi insieme",
@@ -407,9 +469,10 @@ def detail_lines(portfolio, names, whole, style, width, explained=()):
              + (f": {pct(per_year(portfolio, whole['total']) / whole['max_open'])} del capitale che serve"
                 if whole['max_open'] else '')]
     if len(names) > 1:
-        lines += advantage_table(portfolio, names, style, explained) \
+        lines += advantage_table(portfolio, names, style, extended, explained) \
             + return_lines(portfolio, names, style) + cascade_lines(portfolio, names, style, 'totale') \
-            + cascade_lines(portfolio, names, style, 'discesa')
+            + cascade_lines(portfolio, names, style, 'discesa') \
+            + correlation_lines(portfolio, names, style)
     weeks = worst_weeks(whole, portfolio)
     if weeks:
         lines += ['', style.bold('Settimane peggiori')]
@@ -418,13 +481,13 @@ def detail_lines(portfolio, names, whole, style, width, explained=()):
     return lines
 
 
-def main_text(portfolio, names, style, width):
+def main_text(portfolio, names, style, width, extended=False):
     whole = profile(portfolio, names)
     return '\n'.join([*comparison([('oggi', whole)], style), '', *years_lines([('totale', whole)], style), '',
-                      *detail_lines(portfolio, names, whole, style, width)])
+                      *detail_lines(portfolio, names, whole, style, width, extended)])
 
 
-def change_text(portfolio, base, added, removed, style, width):
+def change_text(portfolio, base, added, removed, style, width, extended=False):
     """
     Prima la risposta per ogni candidata, poi oggi contro: ogni candidata aggiunta da sola, tutte insieme, e senza quelle
     da togliere. In fondo il dettaglio del portafoglio con tutte le modifiche.
@@ -444,7 +507,7 @@ def change_text(portfolio, base, added, removed, style, width):
     if final:
         changes = [f"senza {', '.join(removed)}"] * bool(removed) + [f"con {', '.join(added)}"] * bool(added)
         lines += ['', style.bold(f"Il portafoglio {' e '.join(changes)}"), '',
-                  *detail_lines(portfolio, final, profile(portfolio, final), style, width,
+                  *detail_lines(portfolio, final, profile(portfolio, final), style, width, extended,
                                 explained=added if len(added) == 1 else ())]     # con più candidate cambia il confronto
     return '\n'.join(lines)
 
@@ -456,6 +519,8 @@ def build_parser():
     p.add_argument('--add', action='append', default=[], metavar='REGOLA',
                    help="confronta aggiungendo una regola: estrazione:titolo-cifre (ID:SUIUSDC-15293), o il percorso dei suoi file (ripetibile)")
     p.add_argument('--without', action='append', default=[], metavar='NOME', help="confronta togliendo una strategia")
+    p.add_argument('--extended', action='store_true',
+                   help=f'report completo: aggiunge la sezione "{DETAIL_TITLE}", che spiega ogni esito')
     p.add_argument('--start', help="primo giorno, YYYY-MM-DD (predefinito: da quando ci sono candele per tutti i titoli)")
     p.add_argument('--end', help="ultimo giorno, YYYY-MM-DD")
     p.add_argument('--limit', type=int, help="operazioni per titolo (predefinito: MAX_PER_SYMBOL, o 1)")
@@ -509,8 +574,8 @@ def run(args, style, width):
                         f"{len({s['ticker'] for s in active})} titoli, dal {first} al {last}"),
              f'fino a {limit} operazion{"e" if limit == 1 else "i"} per titolo · 100% = importo di una operazione',
              *(f'Attenzione. {n}' for n in notes), '']
-    body = change_text(portfolio, base, added, args.without, style, width) if added or args.without \
-        else main_text(portfolio, base, style, width)
+    body = change_text(portfolio, base, added, args.without, style, width, args.extended) if added or args.without \
+        else main_text(portfolio, base, style, width, args.extended)
     warning = style.dim('\nLe strategie sono state trovate e scelte su questi stessi anni: i totali sono ottimistici. Servono '
                         'a confrontare\nportafogli fra loro, non a prevedere il rendimento.')
     return '\n'.join(lines + [body, warning])
