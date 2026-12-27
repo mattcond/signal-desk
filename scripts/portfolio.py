@@ -37,6 +37,9 @@ RATIO_TOLERANCE = 0.01       # totale/discesa è peggiorato solo oltre questa qu
 HIGH_CORRELATION = 0.5       # da qui in su due strategie sono quasi la stessa scommessa
 MIN_TRADES = 10               # con meno operazioni alpha e beta non dicono nulla
 SIGNIFICANT_P = 0.05
+PHASE_DAYS = 45              # la fase di mercato si misura nei giorni prima e dopo un'operazione
+PHASE_STEP = 0.10            # beta si legge per ogni 10% al mese di movimento del titolo
+FLAT = 0.5                   # fase ferma: entro mezzo PHASE_STEP al mese
 MIN_DAYS_TOGETHER = 20       # con meno giorni la correlazione non dice nulla
 PAIRS_SHOWN = 8
 DETAIL_TITLE = 'Vantaggio, strategia per strategia'
@@ -223,25 +226,46 @@ def p_value(t, freedom):
     return min(1.0, max(0.0, 1.0 - 2 * scale * area))
 
 
+def phases(market, starts, ends):
+    """
+    La fase del titolo attorno a ogni operazione: quanto si muoveva al mese nei PHASE_DAYS giorni prima e dopo, senza i
+    giorni dell'operazione, che altrimenti spiegherebbe sé stessa. NaN se le candele attorno non bastano.
+    """
+    closed, price = market.times['1d'] + DAY_MS, np.log(market.frames['1d'][0]['close'].to_numpy(dtype=float))
+
+    def at(when):
+        return np.searchsorted(closed, when, 'right') - 1
+
+    first, last = at(starts), at(ends)
+    before, after = np.maximum(first - PHASE_DAYS, 0), np.minimum(last + PHASE_DAYS, len(price) - 1)
+    days = (first - before) + (after - last)
+    change = (price[first] - price[before]) + (price[after] - price[last])
+    return np.where((first > 0) & (days >= PHASE_DAYS), change / np.maximum(days, 1) * 30, np.nan)
+
+
 def market_fit(portfolio, name):
     """
-    La regressione Y = alpha + beta * X sulle operazioni della strategia presa da sola:
+    La strategia guadagna a prescindere dal regime di mercato? Regressione Y = alpha + beta * X sulle operazioni della
+    strategia presa da sola:
 
         Y       rendimento netto dell'operazione
-        X       rendimento del titolo dall'acquisto alla scadenza, come se si fosse tenuto fino in fondo
+        X       fase del titolo in quel periodo (phases)
 
-    alpha è quanto rende un'operazione quando il titolo resta fermo, beta quanto ne segue i movimenti, r2 la quota del
-    risultato spiegata dal titolo. *_p: p-value, con errori HC3 che reggono le operazioni estreme. None con meno di
-    MIN_TRADES operazioni.
+    alpha è quanto rende un'operazione in una fase ferma, beta quanto rende in più per ogni PHASE_STEP di movimento del
+    titolo al mese: vicino a zero la strategia rende allo stesso modo in salita e in discesa. *_p: p-value, con errori HC3
+    che reggono le operazioni estreme. `phases`: {fase: (operazioni, rendimento medio)}. None con meno di MIN_TRADES
+    operazioni.
     """
     market = portfolio.markets[portfolio.strategies[name]['ticker']]
-    done = [r for r in portfolio.operations([name]) if net(r) is not None and r['expires_at'] <= portfolio.runs[-1]]
-    if len(done) < MIN_TRADES:
+    done = [r for r in portfolio.operations([name]) if net(r) is not None]
+    if not done:
         return None
     y = np.array([net(r) for r in done])
-    x = np.array([float(market.price_at(r['expires_at']) / market.price_at(r['entry_time'])) - 1 for r in done])
-    if x.std() < 1e-9:
+    x = phases(market, np.array([r['entry_time'] for r in done]), np.array([r['exit_time'] for r in done]))
+    y, x = y[~np.isnan(x)], x[~np.isnan(x)] / PHASE_STEP
+    if len(y) < MIN_TRADES or x.std() < 1e-9:
         return None
+    groups = {'in discesa': x < -FLAT, 'ferma': np.abs(x) <= FLAT, 'in salita': x > FLAT}
     design = np.column_stack([np.ones(len(x)), x])
     inverse = np.linalg.inv(design.T @ design)
     coefficients = inverse @ design.T @ y
@@ -250,7 +274,8 @@ def market_fit(portfolio, name):
     weights = (residual / (1 - leverage).clip(1e-9)) ** 2
     errors = np.sqrt(np.diag(inverse @ (design.T * weights) @ design @ inverse)).clip(1e-12)
     p_values = [p_value(t, len(y) - 2) for t in coefficients / errors]
-    return {'alpha': float(coefficients[0]), 'alpha_p': p_values[0], 'beta': float(coefficients[1]),
+    return {'phases': {k: (int(m.sum()), float(y[m].mean()) if m.any() else None) for k, m in groups.items()},
+            'alpha': float(coefficients[0]), 'alpha_p': p_values[0], 'beta': float(coefficients[1]),
             'beta_p': p_values[1], 'n': len(y),
             'r2': float(1 - (residual ** 2).sum() / ((y - y.mean()) ** 2).sum()) if y.std() > 1e-9 else 0.0}
 
@@ -448,8 +473,8 @@ def advantage_table(portfolio, names, style, extended=False, explained=()):
              style.dim('ognuna come se fosse la nuova, aggiunta a tutte le altre. Gli anni dicono quanto aggiunge al portafoglio, '
                        'non quanto\nrende: una strategia che guadagna può avere un anno negativo, se prende il posto di altre che '
                        'avrebbero reso di più'),
-             style.dim(' ' * (wide + 62) + '  │' + 'aggiunge, per anno'.center(6 * len(years)) + '  │'),
-             style.dim(f"{'':<{wide}}{'alpha':>8}{'beta':>7}  {'da sola':>8}{'aggiunge':>10}{'discesa':>13}{'tot/disc':>14}  │"
+             style.dim(' ' * (wide + 63) + '  │' + 'aggiunge, per anno'.center(6 * len(years)) + '  │'),
+             style.dim(f"{'':<{wide}}{'alpha':>8}{'beta':>8}  {'da sola':>8}{'aggiunge':>10}{'discesa':>13}{'tot/disc':>14}  │"
                        + ''.join(f'{y:>6}' for y in years) + '  │ vantaggio?')]
     order = {'sì': 0, 'incerto': 1, 'no': 2}
     ranked = sorted(found.items(), key=lambda kv: (order[kv[1]['answer']], -kv[1]['gain']))
@@ -463,8 +488,10 @@ def advantage_table(portfolio, names, style, extended=False, explained=()):
     lines.append(style.dim(f'sì: aggiunge almeno {MIN_GAIN:.0%} in totale, in più di metà degli anni, senza peggiorare '
                            'totale/discesa'))
     lines += [style.dim(text) for text in (
-        "alpha: quanto rende in media un'operazione quando il titolo resta fermo. beta: quanto segue il titolo",
-        f'(0 per niente, 1 del tutto), misurato dall\'acquisto alla scadenza. *: significativo, p-value sotto {SIGNIFICANT_P}')]
+        "alpha: quanto rende un'operazione a prescindere dalla fase di mercato. beta: quanto rende in più per ogni "
+        f'+{PHASE_STEP:.0%} al mese del titolo',
+        '(vicino a 0: stabile in ogni fase; alto: vive dei rialzi). '
+        f'*: significativo, p-value sotto {SIGNIFICANT_P}')]
     if not extended:
         reasons = dict.fromkeys(a['why'] for _, a in ranked if a['why'])
         return lines + [style.dim(f'{why}: {VERDICTS[why]}') for why in reasons] \
@@ -479,12 +506,12 @@ def advantage_table(portfolio, names, style, extended=False, explained=()):
 
 def fit_cells(fit, style):
     if fit is None:
-        return f"{'-':>7} {'-':>6} "
+        return f"{'-':>7} {'-':>7} "
     star = {k: '*' if fit[k + '_p'] < SIGNIFICANT_P else ' ' for k in ('alpha', 'beta')}
     alpha = f"{pct(fit['alpha'], 1):>7}{star['alpha']}"
     if star['alpha'] == '*':
         alpha = style('32' if fit['alpha'] > 0 else '31', alpha)
-    return f"{alpha}{fit['beta'] + 0.0:>6.2f}{star['beta']}"
+    return f"{alpha}{pct(fit['beta'], 1):>7}{star['beta']}"
 
 
 def verdict(a, style):
@@ -496,8 +523,10 @@ def market_text(portfolio, name):
     fit = market_fit(portfolio, name)
     if fit is None:
         return []
-    return [f"  mercato    alpha {pct(fit['alpha'], 1)} (p {fit['alpha_p']:.3f}) · beta {fit['beta'] + 0.0:.2f} "
-            f"(p {fit['beta_p']:.3f}) · R² {fit['r2']:.2f} · {fit['n']} operazioni"]
+    parts = ' · '.join(f"{k} {pct(mean, 1)} ({n} op.)" for k, (n, mean) in fit['phases'].items())
+    return [f"  mercato    alpha {pct(fit['alpha'], 1)} (p {fit['alpha_p']:.3f}) · beta {pct(fit['beta'], 1)} "
+            f"(p {fit['beta_p']:.3f}) · R² {fit['r2']:.2f}",
+            f"             con il titolo {parts}"]
 
 
 def advantage_text(portfolio, name, a, style):

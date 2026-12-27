@@ -245,32 +245,40 @@ class Trades(unittest.TestCase):
 
 
 class MarketFit(Base):
-    """AAA cambia prezzo ogni giorno; le operazioni durano un giorno e non prendono mai il target, salvo dove scritto."""
+    """AAA sale per metà del periodo e scende per l'altra metà; ogni operazione dura un giorno."""
+
+    def setUp(self):
+        step = mock.patch.object(portfolio, 'PHASE_DAYS', 5)
+        step.start()
+        self.addCleanup(step.stop)
 
     def fit(self, days, path, **over):
-        level, moves = 100.0, {}
+        level, hourly, daily = 100.0, {}, frame(DAY)
         for i, change in enumerate(path):
             level *= 1 + change
-            moves[START + i * DAY + 12 * HOUR] = {'da qui': level}
-        p = self.build([strategy('A', *days, **{'target_h': 0, 'sell_pct': 9.0, **over})], {'AAA': moves})
+            hourly[START + i * DAY + 12 * HOUR] = {'da qui': level}
+            daily.loc[i, ['open', 'high', 'low', 'close']] = level
+        read = lambda symbol, timeframe: daily if timeframe == '1d' else frame(HOUR, hourly)
+        p = portfolio.Portfolio([strategy('A', *days, **{'target_h': 0, 'sell_pct': 9.0, **over})], read)
         return portfolio.market_fit(p, 'A'), p
 
-    def test_senza_target_e_il_mercato_meno_le_fee(self):
-        path = np.random.default_rng(1).normal(0.01, 0.03, DAYS)
-        fit, _ = self.fit(range(1, 55), path, fee=0.002)
-        self.assertAlmostEqual(fit['beta'], 1.0, places=6)
-        self.assertAlmostEqual(fit['alpha'], -0.004, places=6)
-        self.assertAlmostEqual(fit['r2'], 1.0, places=6)
+    def test_chi_segue_il_titolo_dipende_dalla_fase(self):
+        fit, _ = self.fit(range(2, 55), [0.01] * 30 + [-0.01] * 30)
+        self.assertAlmostEqual(fit['alpha'], 0.0, delta=0.001)
+        self.assertAlmostEqual(fit['beta'], 0.1 / 30, delta=0.0005)       # 10% al mese è un terzo di punto al giorno
+        self.assertLess(fit['beta_p'], 0.001)
+        self.assertAlmostEqual(fit['phases']['in salita'][1], 0.01, delta=0.001)
+        self.assertAlmostEqual(fit['phases']['in discesa'][1], -0.01, delta=0.001)
 
-    def test_target_sempre_preso_non_segue_il_mercato(self):
-        path = np.random.default_rng(1).normal(0.05, 0.01, DAYS)
-        fit, p = self.fit(range(1, 55), path, sell_pct=0.01)
-        self.assertAlmostEqual(fit['beta'], 0.0, places=6)
-        self.assertAlmostEqual(fit['alpha'], 0.01, places=6)
+    def test_chi_guadagna_in_ogni_fase_ha_alpha_e_non_beta(self):
+        path = [0.01, 0.01, 0.01, -0.01] * 7 + [0.0, 0.0] + [-0.02, -0.02, 0.01, -0.01] * 7      # compra prima dei +1%
+        fit, p = self.fit([i - 1 for i, change in enumerate(path) if change > 0 and 2 < i < 55], path)
+        self.assertAlmostEqual(fit['alpha'], 0.01, places=4)
+        self.assertAlmostEqual(fit['beta'], 0.0, places=4)
         self.assertLess(fit['alpha_p'], 0.001)
         text = '\n'.join(portfolio.advantage_table(p, ['A'], Style(False), extended=True))
-        self.assertRegex(text, r'A +\+1\.0%\* +0\.00')
-        self.assertRegex(text, r'mercato +alpha \+1\.0% \(p 0\.000\) · beta 0\.00 .* · R² 0\.00')
+        self.assertRegex(text, r'\nA +\+1\.0%\* +\+0\.0% ')
+        self.assertRegex(text, r'con il titolo in discesa \+1\.0% \(\d+ op\.\)')
 
     def test_p_value(self):                                                  # dalle tavole della t di Student
         for t, freedom, expected in ((2.228, 10, 0.05), (-2.228, 10, 0.05), (2.750, 30, 0.01), (2.000, 60, 0.05), (0, 9, 1)):
