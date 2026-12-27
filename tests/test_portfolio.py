@@ -285,13 +285,20 @@ class Text(Base):
     def test_profilo_e_confronto(self):
         p = self.build([strategy('A', 2, 10), strategy('B', 3, ticker='BBB'), strategy('+N', 30)])
         text = portfolio.main_text(p, ['A', 'B'], Style(False), 120)
+        self.assertNotIn(': porta vantaggio?', text)
+        self.assertIn('rende poco: guadagna poco già da sola', text)                 # gli esiti restano comprensibili
+        self.assertIn('con --extended', text)
+        text = portfolio.main_text(p, ['A', 'B'], Style(False), 120, extended=True)
+        self.assertIn('\nVantaggio, strategia per strategia\n', text)
         for expected in ('Da dove vengono i', 'Come si arriva al totale', 'Quali strategie si muovono insieme?',
                          'Quali strategie portano vantaggio?', 'senza reinvestire', 'servono fino a 2 importi'):
             self.assertIn(expected, text)
         rows, blocks = (re.findall(pattern, text, re.M) for pattern in (r'^(\w) .*│ (?:sì|no|incerto)', r'^(\w) su \w+: porta'))
         self.assertEqual((sorted(rows), rows), (['A', 'B'], blocks))                 # spiegate tutte, nello stesso ordine
-        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
+        text = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120, extended=True)
         self.assertEqual(text.count('+N su AAA: porta vantaggio?'), 1)               # già spiegata in cima
+        short = portfolio.change_text(p, ['A', 'B'], ['+N'], ['B'], Style(False), 120)
+        self.assertEqual(short.count(': porta vantaggio?'), 1)                       # la candidata si spiega sempre
         self.assertRegex(text, r'oggi +3 .*\nsenza B +2 .*\ncon \+N +3 ')
         self.assertTrue(text.startswith('+N su AAA: porta vantaggio? no: rende poco'))
         detail = text[text.index('Il portafoglio senza B e con +N'):]
@@ -303,7 +310,7 @@ class Text(Base):
     def test_candidate_con_lo_stesso_id(self):
         def names(*found):
             args = argparse.Namespace(strategies_dir='x', rules_dir='x', csv=None, candle_table=None, start=None, end=None,
-                                      limit=None, add=['x'] * len(found), without=[])
+                                      limit=None, extended=False, add=['x'] * len(found), without=[])
             with mock.patch.object(portfolio.catalog, 'load', return_value=({}, [])), \
                     mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
                     mock.patch.object(portfolio, 'candidate', side_effect=found):
@@ -316,7 +323,7 @@ class Text(Base):
     def test_errori(self):
         def call(**over):
             args = {'strategies_dir': 'x', 'rules_dir': 'x', 'csv': None, 'candle_table': None, 'start': None, 'end': None,
-                    'limit': None, 'add': [], 'without': [], **over}
+                    'limit': None, 'extended': False, 'add': [], 'without': [], **over}
             with mock.patch.object(portfolio.catalog, 'load', return_value=({'AAA': [strategy('A', 2)]}, [])), \
                     mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
                     mock.patch.object(portfolio, 'candidate', return_value=strategy('+N', 5, expression='A')):
