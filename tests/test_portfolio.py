@@ -255,28 +255,26 @@ class MarketFit(Base):
         p = self.build([strategy('A', *days, **{'target_h': 0, 'sell_pct': 9.0, **over})], {'AAA': moves})
         return portfolio.market_fit(p, 'A'), p
 
-    def test_comprare_sempre_e_tenere_e_il_mercato(self):
+    def test_senza_target_e_il_mercato_meno_le_fee(self):
         path = np.random.default_rng(1).normal(0.01, 0.03, DAYS)
-        fit, _ = self.fit(range(1, 55), path)
+        fit, _ = self.fit(range(1, 55), path, fee=0.002)
         self.assertAlmostEqual(fit['beta'], 1.0, places=6)
-        self.assertAlmostEqual(fit['alpha'], 0.0, delta=0.002)
-        self.assertLess(abs(fit['alpha_t']), 2)
-
-    def test_scegliere_i_giorni_buoni_e_alpha(self):
-        path = np.random.default_rng(1).normal(0.0, 0.03, DAYS)
-        good = [d for d in range(1, 55) if path[d + 1] > 0]                   # il movimento arriva dopo l'acquisto
-        fit, _ = self.fit(good, path)
-        self.assertAlmostEqual(fit['beta'], 1.0, places=6)
-        self.assertGreater(fit['alpha'], 0.015)
-        self.assertGreater(fit['alpha_t'], 2)
+        self.assertAlmostEqual(fit['alpha'], -0.004, places=6)
+        self.assertAlmostEqual(fit['r2'], 1.0, places=6)
 
     def test_target_sempre_preso_non_segue_il_mercato(self):
         path = np.random.default_rng(1).normal(0.05, 0.01, DAYS)
         fit, p = self.fit(range(1, 55), path, sell_pct=0.01)
         self.assertAlmostEqual(fit['beta'], 0.0, places=6)
         self.assertAlmostEqual(fit['alpha'], 0.01, places=6)
-        text = '\n'.join(portfolio.advantage_table(p, ['A'], Style(False)))
+        self.assertLess(fit['alpha_p'], 0.001)
+        text = '\n'.join(portfolio.advantage_table(p, ['A'], Style(False), extended=True))
         self.assertRegex(text, r'A +\+1\.0%\* +0\.00')
+        self.assertRegex(text, r'mercato +alpha \+1\.0% \(p 0\.000\) · beta 0\.00 .* · R² 0\.00')
+
+    def test_p_value(self):                                                  # dalle tavole della t di Student
+        for t, freedom, expected in ((2.228, 10, 0.05), (-2.228, 10, 0.05), (2.750, 30, 0.01), (2.000, 60, 0.05), (0, 9, 1)):
+            self.assertAlmostEqual(portfolio.p_value(t, freedom), expected, places=4)
 
     def test_poche_operazioni(self):
         fit, p = self.fit([3, 9], [0.01] * DAYS)

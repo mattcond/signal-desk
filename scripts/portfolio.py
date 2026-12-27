@@ -36,7 +36,7 @@ MIN_GAIN = 0.10              # quanto deve aggiungere una strategia, in totale s
 RATIO_TOLERANCE = 0.01       # totale/discesa è peggiorato solo oltre questa quota
 HIGH_CORRELATION = 0.5       # da qui in su due strategie sono quasi la stessa scommessa
 MIN_TRADES = 10               # con meno operazioni alpha e beta non dicono nulla
-SIGNIFICANT_T = 2.0
+SIGNIFICANT_P = 0.05
 MIN_DAYS_TOGETHER = 20       # con meno giorni la correlazione non dice nulla
 PAIRS_SHOWN = 8
 DETAIL_TITLE = 'Vantaggio, strategia per strategia'
@@ -214,38 +214,45 @@ def advantage(portfolio, name, others):
     return out
 
 
+def p_value(t, freedom):
+    """Probabilità di un valore almeno così lontano da zero per caso (t di Student, due code)."""
+    angle = np.linspace(0.0, math.atan(abs(t) / math.sqrt(freedom)), 2001)
+    density = np.cos(angle) ** (freedom - 1)
+    area = float(((density[1:] + density[:-1]) / 2 * np.diff(angle)).sum())
+    scale = math.exp(math.lgamma((freedom + 1) / 2) - math.lgamma(freedom / 2)) / math.sqrt(math.pi)
+    return min(1.0, max(0.0, 1.0 - 2 * scale * area))
+
+
 def market_fit(portfolio, name):
     """
-    Quanto una strategia, presa da sola, dipende dal suo titolo. `h` sono i giorni per cui può restare aperta.
+    La regressione Y = alpha + beta * X sulle operazioni della strategia presa da sola:
 
-        base    rendimento medio del titolo a h giorni, comprando in un giorno qualsiasi
-        beta    quanto il rendimento di un'operazione segue quello del titolo negli stessi h giorni (regressione)
-        alpha   rendimento medio di un'operazione, tolto quello che spiega il mercato: media - beta * base
+        Y       rendimento netto dell'operazione
+        X       rendimento del titolo dall'acquisto alla scadenza, come se si fosse tenuto fino in fondo
 
-    Il confronto è con un giorno qualsiasi e non con i giorni delle operazioni: scegliere i giorni buoni è merito della
-    strategia, e così resta nell'alpha. None con meno di MIN_TRADES operazioni. *_t: quanti errori standard da zero.
+    alpha è quanto rende un'operazione quando il titolo resta fermo, beta quanto ne segue i movimenti, r2 la quota del
+    risultato spiegata dal titolo. *_p: p-value, con errori HC3 che reggono le operazioni estreme. None con meno di
+    MIN_TRADES operazioni.
     """
-    s, runs = portfolio.strategies[name], portfolio.runs
-    market, h = portfolio.markets[s['ticker']], (s['target_h'] + 1) * DAY_MS
-
-    def held(when):
-        return market.price_at(when + h) / market.price_at(when) - 1
-
-    done = [r for r in portfolio.operations([name]) if net(r) is not None and r['entry_time'] + h <= runs[-1]]
+    market = portfolio.markets[portfolio.strategies[name]['ticker']]
+    done = [r for r in portfolio.operations([name]) if net(r) is not None and r['expires_at'] <= portfolio.runs[-1]]
     if len(done) < MIN_TRADES:
         return None
-    y, x = np.array([net(r) for r in done]), held(np.array([r['entry_time'] for r in done]))
-    base = float(np.mean(held(runs[runs + h <= runs[-1]])))
-    dx = x - x.mean()
-    if (dx ** 2).sum() < 1e-12:
+    y = np.array([net(r) for r in done])
+    x = np.array([float(market.price_at(r['expires_at']) / market.price_at(r['entry_time'])) - 1 for r in done])
+    if x.std() < 1e-9:
         return None
-    beta = float((dx * y).sum() / (dx ** 2).sum())
-    residual = (y - y.mean() - beta * dx) / (1 - 1 / len(y) - dx ** 2 / (dx ** 2).sum()).clip(1e-9)
-    beta_se = float(np.sqrt(((dx * residual) ** 2).sum()) / (dx ** 2).sum())        # HC3: regge le operazioni estreme
-    alpha = float(y.mean()) - beta * base
-    alpha_se = float(np.hypot(y.std(ddof=1) / math.sqrt(len(y)), base * beta_se))
-    return {'alpha': alpha, 'alpha_t': alpha / max(alpha_se, 1e-12), 'beta': beta, 'beta_t': beta / max(beta_se, 1e-12),
-            'base': base, 'days': s['target_h'] + 1}
+    design = np.column_stack([np.ones(len(x)), x])
+    inverse = np.linalg.inv(design.T @ design)
+    coefficients = inverse @ design.T @ y
+    residual = y - design @ coefficients
+    leverage = ((design @ inverse) * design).sum(axis=1)
+    weights = (residual / (1 - leverage).clip(1e-9)) ** 2
+    errors = np.sqrt(np.diag(inverse @ (design.T * weights) @ design @ inverse)).clip(1e-12)
+    p_values = [p_value(t, len(y) - 2) for t in coefficients / errors]
+    return {'alpha': float(coefficients[0]), 'alpha_p': p_values[0], 'beta': float(coefficients[1]),
+            'beta_p': p_values[1], 'n': len(y),
+            'r2': float(1 - (residual ** 2).sum() / ((y - y.mean()) ** 2).sum()) if y.std() > 1e-9 else 0.0}
 
 
 def ratio(p):
@@ -456,10 +463,8 @@ def advantage_table(portfolio, names, style, extended=False, explained=()):
     lines.append(style.dim(f'sì: aggiunge almeno {MIN_GAIN:.0%} in totale, in più di metà degli anni, senza peggiorare '
                            'totale/discesa'))
     lines += [style.dim(text) for text in (
-        "alpha: rendimento medio di un'operazione, tolto quello che spiega il mercato (beta × rendimento base). Il rendimento "
-        'base è', 'quanto rende in media il titolo comprato un giorno qualsiasi e tenuto quanto la strategia',
-        "beta: quanto l'operazione segue il suo titolo: 0 per niente, 1 come averlo comprato e tenuto",
-        f'*: significativo, almeno {SIGNIFICANT_T:.0f} errori standard da zero')]
+        "alpha: quanto rende in media un'operazione quando il titolo resta fermo. beta: quanto segue il titolo",
+        f'(0 per niente, 1 del tutto), misurato dall\'acquisto alla scadenza. *: significativo, p-value sotto {SIGNIFICANT_P}')]
     if not extended:
         reasons = dict.fromkeys(a['why'] for _, a in ranked if a['why'])
         return lines + [style.dim(f'{why}: {VERDICTS[why]}') for why in reasons] \
@@ -475,7 +480,7 @@ def advantage_table(portfolio, names, style, extended=False, explained=()):
 def fit_cells(fit, style):
     if fit is None:
         return f"{'-':>7} {'-':>6} "
-    star = {k: '*' if abs(fit[k + '_t']) >= SIGNIFICANT_T else ' ' for k in ('alpha', 'beta')}
+    star = {k: '*' if fit[k + '_p'] < SIGNIFICANT_P else ' ' for k in ('alpha', 'beta')}
     alpha = f"{pct(fit['alpha'], 1):>7}{star['alpha']}"
     if star['alpha'] == '*':
         alpha = style('32' if fit['alpha'] > 0 else '31', alpha)
@@ -487,14 +492,12 @@ def verdict(a, style):
     return style(colour, a['answer']) + (f": {a['why']}" if a['why'] else '')
 
 
-def market_text(portfolio, name, ticker):
+def market_text(portfolio, name):
     fit = market_fit(portfolio, name)
     if fit is None:
         return []
-    plain = Style(False)
-    alpha, beta = fit_cells(fit, plain)[:8].strip(), fit_cells(fit, plain)[8:].strip()
-    return [f"  mercato    alpha {alpha} a operazione · beta {beta} · {ticker} comprato un giorno qualsiasi e tenuto "
-            f"{fit['days']} giorn{'o' if fit['days'] == 1 else 'i'}: {pct(fit['base'], 1)}"]
+    return [f"  mercato    alpha {pct(fit['alpha'], 1)} (p {fit['alpha_p']:.3f}) · beta {fit['beta'] + 0.0:.2f} "
+            f"(p {fit['beta_p']:.3f}) · R² {fit['r2']:.2f} · {fit['n']} operazioni"]
 
 
 def advantage_text(portfolio, name, a, style):
@@ -518,7 +521,7 @@ def advantage_text(portfolio, name, a, style):
             + f"  (aggiunge in {a['good_years']} su {len(a['years'])})",
             f"  rischio    discesa {before['drawdown']:.0%} → {after['drawdown']:.0%} · totale/discesa "
             f"{ratio_text(before)} → {ratio_text(after)}",
-            *market_text(portfolio, name, ticker),
+            *market_text(portfolio, name),
             '  da dove viene',
             *(f'    {pct(v):>6}  {text}' for k, (v, text) in enumerate(steps) if k == 0 or abs(v) >= 0.005),
             f"    {pct(a['gain']):>6}  aggiunge, con {a['n_own']} operazioni nel portafoglio"]
