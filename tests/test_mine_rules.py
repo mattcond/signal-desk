@@ -232,28 +232,22 @@ class Timeframe(unittest.TestCase):
                 mr.run_forge(None, 'AAA', self.arguments(*argv, **forge))
             sent = run.call_args.kwargs
             return sent['event_discovery_config'].gate_params, sent['rule_discovery_config'].criteria, sent['timeframe']
-        gate, plain, _ = configs('--min-tpm', '2', '--dispersion-margin', '2')
+        gate, _, _ = configs('--min-tpm', '2', '--dispersion-margin', '2')
         self.assertEqual((gate.tpm_mode, gate.min_tpm, gate.dispersion_margin), ('floor', 2.0, 2.0))
-        gate, capped, _ = configs('--min-tpm', '2', '--max-tpm', '8')
-        self.assertEqual((gate.tpm_mode, gate.min_tpm, gate.tpm_tolerance), ('ranged', 5.0, 3.0))
-        self.assertEqual(capped.min_tpm, plain.min_tpm)                         # il tetto non allenta il backtest
-        self.assertEqual(configs('--max-tpm', '8', '--rd-min-tpm', '3')[1].min_tpm, 3.0)
+        gate, criteria, _ = configs('--min-tpm', '5', '--tpm-mode', 'ranged', '--tpm-tolerance', '3')
+        self.assertEqual((gate.tpm_mode, gate.min_tpm, gate.tpm_tolerance, criteria.min_tpm), ('ranged', 5.0, 3.0, 2.0))
+        self.assertEqual(configs('--rd-min-tpm', '3')[1].min_tpm, 3.0)
+        self.assertEqual(configs(rd_min_tpm=3)[1].min_tpm, 3.0)                 # sotto forge: è lo stesso
         gate, _, timeframe = configs('--timeframe', '4h')
         self.assertEqual((timeframe, gate.min_tpm), ('4H', 6.0))
         with self.assertRaisesRegex(ValueError, 'indicato due volte'):
             mr.density(self.arguments('--rd-min-tpm', '3', rd_min_tpm=2))
 
     def test_densita(self):
-        def density(*argv):
-            return mr.density(self.arguments(*argv))
-        self.assertEqual(density()[:2], ('floor', 1.0))
-        self.assertEqual(density('--timeframe', '4h')[:2], ('floor', None))       # decide il preset
-        self.assertEqual(density('--min-tpm', '2', '--max-tpm', '8'), ('ranged', 5.0, 3.0))
-        for argv, expected in ((('--max-tpm', '1'), 'più basso'), (('--timeframe', '1h', '--max-tpm', '40'), 'serve anche min_tpm'),
-                               (('--tpm-mode', 'ranged', '--max-tpm', '9'), 'solo con tpm_mode floor'),
-                               (('--timeframe', '1h', '--tpm-mode', 'ranged'), 'serve min_tpm')):
-            with self.assertRaisesRegex(ValueError, expected):
-                density(*argv)
+        self.assertEqual(mr.density(self.arguments()), {'tpm_mode': 'floor', 'min_tpm': 1.0})
+        self.assertEqual(mr.density(self.arguments('--timeframe', '4h')), {'tpm_mode': 'floor'})       # decide il preset
+        with self.assertRaisesRegex(ValueError, 'serve min_tpm'):
+            mr.density(self.arguments('--timeframe', '1h', '--tpm-mode', 'ranged'))
 
 
 if __name__ == '__main__':

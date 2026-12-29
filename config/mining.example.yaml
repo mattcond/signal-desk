@@ -22,11 +22,10 @@ preset: balanced            # sniper, balanced, sweep, burst
 timeframe: 1d               # candele su cui cercare: 1h, 2h, 3h, 4h, 6h, 8h, 12h, 1d. Il servizio esegue solo regole 1d
 min_tpm:                    # attivazioni al mese: minimo con floor, centro della banda con ranged. Vuoto: 1 con 1d, con gli
                             # altri timeframe quello del preset (balanced: 24 con 1h, 6 con 4h)
-max_tpm:                    # con floor: attivazioni al mese al massimo; vuoto: nessun tetto
 dispersion_margin:          # quanto possono addensarsi in pochi mesi, anche con floor: vicino a 1 solo eventi regolari, 3 anche
                             # a grappoli; vuoto: quello del preset (balanced 1.3)
 rd_min_tpm:                 # operazioni al mese minime nel backtest; vuoto: circa 1,5 volte min_tpm (balanced)
-tpm_mode: floor             # floor o ranged
+tpm_mode: floor             # floor: almeno min_tpm; ranged: min_tpm ± tpm_tolerance, quindi anche un massimo
 tpm_tolerance: 2.0          # semi-ampiezza della banda, solo con ranged
 grades: [A, B]              # gradi ammessi al backtest; [all] per tutti
 max_components: 2           # condizioni per regola: 2 (coppie) o 3 (anche triple)

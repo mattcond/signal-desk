@@ -54,7 +54,7 @@ nomi dei KPI costruiti da quella configurazione, da usare in `kpi.lags`.
 
 `--timeframe 4h` cerca le regole su candele più brevi, da 1h a 12h: se la tabella non le ha, si compongono dalle 1h. Periodi,
 durate e orizzonti diventano numeri di candele. Il servizio gira una volta al giorno, quindi queste regole si possono studiare
-ma non attivare. `--min-tpm` e `--max-tpm` dicono quante volte al mese deve scattare una regola, al minimo e al massimo;
+ma non attivare. `--min-tpm` dice quante volte al mese deve scattare una regola, con `--tpm-mode ranged` anche al massimo;
 `--dispersion-margin` quanto le attivazioni possono addensarsi in pochi mesi.
 
 Con `--walk-steps 4` l'estrazione viene rifatta anticipando l'holdout di sei mesi alla volta (`--walk-months`), e il report

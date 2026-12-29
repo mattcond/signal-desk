@@ -246,43 +246,35 @@ def read_candles_csv(path, symbol, timeframe):
 
 def density(args):
     """
-    (tpm_mode, min_tpm, tpm_tolerance) per forgedge. Con floor e --max-tpm gli eventi devono stare fra i due estremi: forgedge
-    lo esprime come banda, con centro e semi-ampiezza. min_tpm None: lascia quello del preset per il timeframe.
+    Le soglie sulla frequenza degli eventi da passare a forge_preset, che le distribuisce ai moduli di forge(). Quelle non
+    indicate mancano: decidono il preset e il timeframe.
     """
-    for key in ('dispersion_margin', 'rd_min_tpm'):
-        if getattr(args, key) is not None and key in args.forge:
-            raise ValueError(f'{key} è indicato due volte: toglilo da forge')
-    tpm = args.min_tpm if args.min_tpm is not None else 1.0 if args.timeframe == '1d' else None
-    if args.max_tpm is None:
-        if args.tpm_mode == 'ranged' and tpm is None:
-            raise ValueError("con tpm_mode ranged e questo timeframe serve min_tpm, il centro della banda")
-        return args.tpm_mode, tpm, args.tpm_tolerance
+    given = {'min_tpm': args.min_tpm, 'dispersion_margin': args.dispersion_margin, 'rd_min_tpm': args.rd_min_tpm}
+    out = {'tpm_mode': args.tpm_mode, **{k: v for k, v in given.items() if v is not None}}
+    twice = sorted(set(out) & set(args.forge))
+    if twice:
+        raise ValueError(f"{', '.join(twice)} è indicato due volte: toglilo da forge")
+    if args.timeframe == '1d':
+        out.setdefault('min_tpm', 1.0)
     if args.tpm_mode == 'ranged':
-        raise ValueError("max_tpm vale solo con tpm_mode floor: con ranged la banda è min_tpm ± tpm_tolerance")
-    if tpm is None or args.max_tpm <= tpm:
-        raise ValueError(f"max_tpm {args.max_tpm:g}: serve anche min_tpm, più basso")
-    return 'ranged', (tpm + args.max_tpm) / 2, (args.max_tpm - tpm) / 2
+        if 'min_tpm' not in out:
+            raise ValueError("con tpm_mode ranged e questo timeframe serve min_tpm, il centro della banda")
+        out['tpm_tolerance'] = args.tpm_tolerance
+    return out
 
 
 def run_forge(train, symbol, args):
     from forgedge import forge, forge_preset
     from forgedge.composition import GradePairingConfig
 
-    mode, tpm, tolerance = density(args)
-    given = {'min_tpm': tpm, 'dispersion_margin': args.dispersion_margin, 'rd_min_tpm': args.rd_min_tpm}
-    overrides = {'tpm_mode': mode, **{k: v for k, v in given.items() if v is not None}, **args.forge}
-    if mode == 'ranged':
-        overrides['tpm_tolerance'] = tolerance
+    overrides = {**density(args), **args.forge}
     timeframe = forge_timeframe(args.timeframe)
     disc, alpha, rule = forge_preset(args.preset, timeframe=timeframe, asset=symbol, **overrides)
-    if args.max_tpm is not None:                     # il backtest chiede gli stessi trade che senza il tetto
-        floor = {k: v for k, v in overrides.items() if k != 'tpm_tolerance'} | {'tpm_mode': 'floor', 'min_tpm': tpm - tolerance}
-        rule = forge_preset(args.preset, timeframe=timeframe, asset=symbol, **floor)[2]
     alpha = dataclasses.replace(alpha, fee_per_side=args.fee)      # vale anche per il backtest
     rule = dataclasses.replace(rule, base_params=dataclasses.replace(rule.base_params, target_hit_col='high'))
     if args.tpm_mode == 'ranged' and 'rd_min_tpm' not in overrides:
         # il preset chiederebbe al backtest più trade del centro della banda: si usa il suo bordo basso
-        floor = max(tpm - tolerance, 0.5)
+        floor = max(overrides['min_tpm'] - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
     return forge(train, ticker=symbol, asset=symbol, timeframe=timeframe, event_discovery_config=disc,
@@ -484,7 +476,6 @@ def build_parser():
     p.add_argument('--min-tpm', type=float,
                    help="attivazioni al mese: minimo con floor, centro della banda con ranged (predefinito: 1 con 1d, "
                         "altrimenti quello del preset per il timeframe)")
-    p.add_argument('--max-tpm', type=float, help="con floor: attivazioni al mese al massimo (predefinito: nessun tetto)")
     p.add_argument('--dispersion-margin', type=float,
                    help="quanto le attivazioni possono addensarsi in pochi mesi, con floor e con ranged: vicino a 1 solo eventi "
                         "distribuiti in modo regolare, 3 anche a grappoli (predefinito: quello del preset, balanced 1.3)")
