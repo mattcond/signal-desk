@@ -16,6 +16,9 @@ Per ogni simbolo:
    hanno almeno --min-holdout-trades operazioni (--no-holdout-filter per averle tutte). Per
    usarne una: scripts.activate.
 
+Con --timeframe la ricerca si fa su candele più brevi di 1d. Il replay allora compra e chiude appena finisce la candela, a
+qualunque ora: le regole si possono studiare, ma il servizio, che gira una volta al giorno, esegue solo quelle 1d.
+
 Non scrive nel database e non chiama l'exchange.
 
 Dal database (variabili d'ambiente in .env.example; bastano permessi di SELECT sulle due tabelle):
@@ -72,7 +75,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from scripts import mining_config, replay, walk
-from signal_desk.clock import local
+from signal_desk.clock import DAY_MS, HOUR_MS, local
 from signal_desk.data import (build_kpi, candle_symbols, lag_columns, list_symbols, normalize, read_candles, signal_of,
                               table_name)
 
@@ -108,6 +111,34 @@ def timeframe_ms(timeframe):
     if unit not in TIMEFRAME_MS or not timeframe[:-1].isdigit():
         raise ValueError(f"timeframe '{timeframe}' non valido: usa un numero e m, h, d o w (es. 1h)")
     return int(timeframe[:-1]) * TIMEFRAME_MS[unit]
+
+
+def bars_per_day(timeframe):
+    return DAY_MS // timeframe_ms(timeframe)
+
+
+def check_timeframe(timeframe):
+    """Solo durate che si compongono con candele 1h e dividono il giorno in parti uguali: 1h, 2h, 3h, 4h, 6h, 8h, 12h, 1d."""
+    step = timeframe_ms(timeframe)
+    if step < HOUR_MS or step > DAY_MS or step % HOUR_MS or DAY_MS % step:
+        raise ValueError(f"timeframe '{timeframe}' non valido: scegli fra 1h, 2h, 3h, 4h, 6h, 8h, 12h e 1d")
+
+
+def aggregate(hours, timeframe):
+    """Candele di `timeframe` da quelle 1h, allineate a mezzanotte UTC. Quelle con qualche ora mancante si scartano."""
+    step = timeframe_ms(timeframe)
+    groups = hours.groupby(hours['open_time'] // step * step)
+    bars = groups.agg({'open': 'first', 'high': 'max', 'low': 'min', 'close': 'last', 'volume': 'sum'})
+    return bars[groups.size() == step // HOUR_MS].rename_axis('open_time').reset_index()[list(hours.columns)]
+
+
+def read_bars(read, timeframe):
+    """(candele della ricerca, candele 1h del replay). Un timeframe che la fonte non ha si compone dalle 1h."""
+    hours = read('1h')
+    if timeframe == '1h':
+        return hours, hours
+    bars = read(timeframe)
+    return (aggregate(hours, timeframe) if bars.empty and timeframe != '1d' and not hours.empty else bars), hours
 
 
 def forge_timeframe(timeframe):
@@ -213,22 +244,40 @@ def read_candles_csv(path, symbol, timeframe):
 # Mining (richiede forgedge)
 # ---------------------------------------------------------------------------------------------------------------
 
+def density(args):
+    """
+    Le soglie sulla frequenza degli eventi da passare a forge_preset, che le distribuisce ai moduli di forge(). Quelle non
+    indicate mancano: decidono il preset e il timeframe.
+    """
+    given = {'min_tpm': args.min_tpm, 'dispersion_margin': args.dispersion_margin, 'rd_min_tpm': args.rd_min_tpm}
+    out = {'tpm_mode': args.tpm_mode, **{k: v for k, v in given.items() if v is not None}}
+    twice = sorted(set(out) & set(args.forge))
+    if twice:
+        raise ValueError(f"{', '.join(twice)} è indicato due volte: toglilo da forge")
+    if args.timeframe == '1d':
+        out.setdefault('min_tpm', 1.0)
+    if args.tpm_mode == 'ranged':
+        if 'min_tpm' not in out:
+            raise ValueError("con tpm_mode ranged e questo timeframe serve min_tpm, il centro della banda")
+        out['tpm_tolerance'] = args.tpm_tolerance
+    return out
+
+
 def run_forge(train, symbol, args):
     from forgedge import forge, forge_preset
     from forgedge.composition import GradePairingConfig
 
-    overrides = {'min_tpm': args.min_tpm, 'tpm_mode': args.tpm_mode, **args.forge}
-    if args.tpm_mode == 'ranged':
-        overrides['tpm_tolerance'] = args.tpm_tolerance
-    disc, alpha, rule = forge_preset(args.preset, timeframe='1D', asset=symbol, **overrides)
+    overrides = {**density(args), **args.forge}
+    timeframe = forge_timeframe(args.timeframe)
+    disc, alpha, rule = forge_preset(args.preset, timeframe=timeframe, asset=symbol, **overrides)
     alpha = dataclasses.replace(alpha, fee_per_side=args.fee)      # vale anche per il backtest
     rule = dataclasses.replace(rule, base_params=dataclasses.replace(rule.base_params, target_hit_col='high'))
-    if args.tpm_mode == 'ranged' and 'rd_min_tpm' not in args.forge:
+    if args.tpm_mode == 'ranged' and 'rd_min_tpm' not in overrides:
         # il preset chiederebbe al backtest più trade del centro della banda: si usa il suo bordo basso
-        floor = max(args.min_tpm - args.tpm_tolerance, 0.5)
+        floor = max(overrides['min_tpm'] - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
-    return forge(train, ticker=symbol, asset=symbol, timeframe='1D', event_discovery_config=disc,
+    return forge(train, ticker=symbol, asset=symbol, timeframe=timeframe, event_discovery_config=disc,
                  alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
                  grade_pairing_config=GradePairingConfig(max_components=args.max_components, **args.composition),
                  n_jobs=args.n_jobs, progress=True, run_registry=False)
@@ -281,7 +330,7 @@ def compare_rule(row, kpi, hourly, cut, args):
 
     replayed = []                               # (indice della barra, esito), solo dove le 1h bastano
     for i in signal.nonzero()[0]:
-        res = replay.replay_signal(hourly, int(open_time[i]), anchor[i], p, hour=args.run_hour)
+        res = replay.replay_signal(hourly, int(open_time[i]), anchor[i], p, hour=args.run_hour, step=timeframe_ms(args.timeframe))
         if res is not None:
             replayed.append((int(i), res))
 
@@ -329,9 +378,10 @@ def mine_symbol(symbol, args, daily, hours, run_id):
 
     cut = parse_utc(args.walk_cut or args.holdout_start)
     max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
-    info = check_candles(daily, '1d', cut, args.min_train_bars, args.min_holdout_bars, max_gap)
+    per_day = bars_per_day(args.timeframe)
+    info = check_candles(daily, args.timeframe, cut, args.min_train_bars * per_day, args.min_holdout_bars * per_day, max_gap)
     info_1h = check_candles(hours, '1h', cut, max_gap=max_gap)
-    print(f"{symbol}: {info['n_bars']} barre 1d dal {info['first']} al {info['last']}, train {info['n_train']}, "
+    print(f"{symbol}: {info['n_bars']} barre {args.timeframe} dal {info['first']} al {info['last']}, train {info['n_train']}, "
           f"holdout {info['n_holdout']}; 1h mancanti {info_1h['missing_fraction']:.1%}", flush=True)
     if info_1h['missing_fraction'] > MAX_GAP_FRACTION:
         print(f"{symbol}: ATTENZIONE, buchi nelle candele 1h: il replay salta segnali e può non vedere il target")
@@ -372,14 +422,14 @@ def mine_symbol(symbol, args, daily, hours, run_id):
             rules.append(manifest_rule(row, numbers))
     if rules:
         export_kept(result, [r['alpha_id'] for r in rules], rules_dir, args.kpi)
-    opened = kpi['open_dt'].dt.strftime('%Y-%m-%d').to_numpy()
+    opened = kpi['open_dt'].dt.strftime('%Y-%m-%d' if args.timeframe == '1d' else '%Y-%m-%d %H:%M').to_numpy()
     with open(os.path.join(report_dir, 'signals.json'), 'w', encoding='utf-8') as f:     # i giorni in cui scatta ogni regola
         json.dump({alpha_id: opened[signal_of(by_id[alpha_id]['candidate'], kpi)].tolist() for alpha_id in kept}, f)
     pd.DataFrame(table).to_csv(os.path.join(report_dir, 'rules.csv'), index=False)
     pd.DataFrame(limits).to_csv(os.path.join(report_dir, 'limits.csv'), index=False)
     pd.DataFrame(operations).to_csv(os.path.join(report_dir, 'trades.csv'), index=False)
 
-    meta = {'symbol': symbol, 'timeframe': '1d', 'holdout_start': str(cut), 'data_first': info['first'],
+    meta = {'symbol': symbol, 'timeframe': args.timeframe, 'holdout_start': str(cut), 'data_first': info['first'],
             'data_last': info['last'], 'run_hour': args.run_hour, 'timezone': replay.TIMEZONE,
             'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'),
             'forgedge': forgedge.__version__}
@@ -420,8 +470,17 @@ def build_parser():
     p.add_argument('--walk-months', type=int, default=6, help="mesi fra un passo e l'altro")
     p.add_argument('--walk-cut', help=argparse.SUPPRESS)
     p.add_argument('--preset', default='balanced', choices=['sniper', 'balanced', 'sweep', 'burst'])
-    p.add_argument('--min-tpm', type=float, default=1.0,
-                   help="attivazioni al mese: minimo con floor, centro della banda con ranged")
+    p.add_argument('--timeframe', default='1d',
+                   help="candele su cui cercare le regole: 1h, 2h, 3h, 4h, 6h, 8h, 12h o 1d. Quelle che la fonte non ha si "
+                        "compongono dalle 1h. Il servizio esegue solo regole 1d")
+    p.add_argument('--min-tpm', type=float,
+                   help="attivazioni al mese: minimo con floor, centro della banda con ranged (predefinito: 1 con 1d, "
+                        "altrimenti quello del preset per il timeframe)")
+    p.add_argument('--dispersion-margin', type=float,
+                   help="quanto le attivazioni possono addensarsi in pochi mesi, con floor e con ranged: vicino a 1 solo eventi "
+                        "distribuiti in modo regolare, 3 anche a grappoli (predefinito: quello del preset, balanced 1.3)")
+    p.add_argument('--rd-min-tpm', type=float,
+                   help="operazioni al mese minime nel backtest (predefinito: circa 1,5 volte min_tpm con balanced)")
     p.add_argument('--tpm-mode', default='floor', choices=['floor', 'ranged'])
     p.add_argument('--tpm-tolerance', type=float, default=2.0, help="semi-ampiezza della banda con ranged")
     p.add_argument('--grades', default='A,B', help="gradi Alpha ammessi al backtest; all per tutti")
@@ -434,8 +493,8 @@ def build_parser():
                    help="mette nel catalogo anche le regole che nell'holdout perdono o operano poco")
     p.add_argument('--overlap-threshold', type=float, default=OVERLAP_THRESHOLD)
     p.add_argument('--run-hour', type=int, default=replay.RUN_HOUR, help="ora di Roma in cui operi")
-    p.add_argument('--min-train-bars', type=int, default=MIN_TRAIN_BARS)
-    p.add_argument('--min-holdout-bars', type=int, default=MIN_HOLDOUT_BARS)
+    p.add_argument('--min-train-bars', type=int, default=MIN_TRAIN_BARS, help="giorni di storia minimi prima dell'holdout")
+    p.add_argument('--min-holdout-bars', type=int, default=MIN_HOLDOUT_BARS, help="e dopo")
     p.add_argument('--allow-gaps', action='store_true', help="va avanti anche se mancano più dell'1%% di candele")
     p.add_argument('--fee', type=float, default=0.002, help="fee per lato: 0.002 = 0,2%%")
     p.add_argument('--n-jobs', type=int, default=4)
@@ -470,7 +529,7 @@ def all_symbols(args):
     if args.csv:
         import pandas as pd
         df = pd.read_csv(args.csv, sep=None, engine='python', usecols=['symbol', 'timeframe'])
-        return sorted(df[df['timeframe'] == '1d']['symbol'].unique())
+        return sorted(df[df['timeframe'].isin(['1d', args.timeframe])]['symbol'].unique())
     return list_symbols() if os.environ.get('SYMBOL_TABLE') or not args.candle_table else candle_symbols()
 
 
@@ -523,6 +582,8 @@ def main(argv=None):
         return 0
     try:
         cut = parse_utc(args.holdout_start)
+        check_timeframe(args.timeframe)
+        density(args)
         choose_source(args)
         symbols = args.symbol or all_symbols(args)
     except Exception as e:                           # parametri, file o database
@@ -558,11 +619,13 @@ def main(argv=None):
         try:
             read = (lambda tf: read_candles_csv(args.csv, symbol, tf)) if args.csv \
                 else (lambda tf: read_candles(symbol, tf))
-            daily, hours = read('1d'), read('1h')
+            daily, hours = read_bars(read, args.timeframe)
             if args.dry_run:
                 max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
-                info = check_candles(daily, '1d', cut, args.min_train_bars, args.min_holdout_bars, max_gap)
-                print(f"{symbol}: 1d {json.dumps(info)}\n  1h {json.dumps(check_candles(hours, '1h', cut, max_gap=max_gap))}\n"
+                per_day = bars_per_day(args.timeframe)
+                info = check_candles(daily, args.timeframe, cut, args.min_train_bars * per_day,
+                                     args.min_holdout_bars * per_day, max_gap)
+                print(f"{symbol}: {args.timeframe} {json.dumps(info)}\n  1h {json.dumps(check_candles(hours, '1h', cut, max_gap=max_gap))}\n"
                       f"  KPI Table: {build_kpi(daily, args.kpi).shape[1]} colonne")
                 continue
             warnings.filterwarnings('ignore')

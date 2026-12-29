@@ -63,6 +63,9 @@ def find(run_id, rule_id, rules_dir):
 
 
 def parameters(run_id, manifest, rule):
+    if manifest.get('timeframe', '1d') != '1d':
+        raise ValueError(f"l'estrazione {run_id} è a {manifest['timeframe']}: il servizio gira una volta al giorno ed esegue "
+                         'solo regole 1d')
     return {'ticker': manifest['symbol'], **{k: rule[k] for k in (
         'expression', 'direction', 'entry_mode', 'buy_drop_pct', 'buy_delay_bar', 'buy_price_anchor', 'sell_pct',
         'target_h', 'fee', 'verdict')}, 'walk_forward_expectancy': rule['walk_forward']['expectancy'],

@@ -52,6 +52,11 @@ Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, c
 cambiare. Con `--config` si possono aggiungere solo `--dry-run`, che controlla file e candele, e `--list-kpi`, che stampa i
 nomi dei KPI costruiti da quella configurazione, da usare in `kpi.lags`.
 
+`--timeframe 4h` cerca le regole su candele più brevi, da 1h a 12h: se la tabella non le ha, si compongono dalle 1h. Periodi,
+durate e orizzonti diventano numeri di candele. Il servizio gira una volta al giorno, quindi queste regole si possono studiare
+ma non attivare. `--min-tpm` dice quante volte al mese deve scattare una regola, con `--tpm-mode ranged` anche al massimo;
+`--dispersion-margin` quanto le attivazioni possono addensarsi in pochi mesi.
+
 Con `--walk-steps 4` l'estrazione viene rifatta anticipando l'holdout di sei mesi alla volta (`--walk-months`), e il report
 mostra in quanti passi ogni regola veniva già estratta (`scripts.report <run> --sort steps`). Una regola che torna a ogni passo
 è stabile, non per questo guadagnerà. Il tempo cresce con i passi; quelli con meno di `min_train_bars` candele vengono saltati.

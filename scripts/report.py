@@ -33,7 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_TRADES = 5       # sotto, in un periodo, la solidità non si calcola
 SORTS = {'solid-ho': 'solid_ho', 'solid': 'solid', 'wf': 'wf_exp', 'train': 'is_one_exp', 'holdout': 'ho_one_exp', 'trades': 'ho_one_n',
          'steps': 'found'}
-COLUMNS = (('regola', 7, '<'), ('acquisto', 8, '<'), ('target', 7, '>'), ('giorni', 6, '>'), ('solid', 8, '>'),
+COLUMNS = (('regola', 7, '<'), ('acquisto', 8, '<'), ('target', 7, '>'), ('durata', 6, '>'), ('solid', 8, '>'),
            ('solid-ho', 8, '>'),
            ('walk-fwd', 9, '>'),
            ('train', 8, '>'), ('op.', 5, '>'), ('holdout', 8, '>'), ('op.', 5, '>'), ('vinte', 6, '>'),
@@ -152,6 +152,12 @@ def mean(values):
     return sum(values) / len(values) if values else None
 
 
+def lasting(rule, run):
+    """Quanto può restare aperta: '3 giorni', o '12 candele 4h'."""
+    bars, timeframe = count(rule['target_h'] + 1), run.get('timeframe', '1d')
+    return f'{bars} giorni' if timeframe == '1d' else f'{bars} candele {timeframe}'
+
+
 def in_catalog(rule):
     return rule.get('exported', True) is not False      # i report più vecchi non hanno la colonna
 
@@ -199,7 +205,9 @@ def rules_text(symbol, d, args, style):
     rules = [r for r in d['rules'] if args.all or in_catalog(r)]
     rules.sort(key=lambda r: (r[SORTS[args.sort]] is None, -(r[SORTS[args.sort]] or 0)))
     kind = 'trovate' if args.all else 'nel catalogo'
-    lines = ['', style.bold(f'{symbol}: {len(rules)} regole {kind}')]
+    timeframe = d['run'].get('timeframe', '1d')
+    lines = ['', style.bold(f'{symbol}: {len(rules)} regole {kind}')
+             + (f', durata in candele {timeframe}' if timeframe != '1d' else ', durata in giorni')]
     if not rules:
         return '\n'.join(lines + ([f"(--all per vedere le {len(d['rules'])} scartate)"] if d['rules'] else []))
     shown = rules if args.top == 0 else rules[:args.top]
@@ -253,7 +261,7 @@ def detail_text(symbol, r, d, style):
     lines = ['', style.bold(f"{symbol} · {r['alpha_id']}"), f"{r['verdict']} · {where}", '',
              *(('quando  ' if i == 0 else '     e  ') + c for i, c in enumerate(r['expression'].split(' AND '))),
              f"compra  {entry}",
-             f"vende   a {r['sell_pct']:+.1%}, o dopo {count(r['target_h'] + 1)} giorni al massimo", '',
+             f"vende   a {r['sell_pct']:+.1%}, o dopo {lasting(r, d['run'])} al massimo", '',
              f"walk-forward: {count(r['wf_n'])} trade, {style.signed(r['wf_exp'])} in media · solid {style.signed(r['solid'])} · "
              f"solid-ho {style.signed(r['solid_ho'])}", '',
              style.bold(f"{'':<34}{'op.':>6}{'vinte':>8}{'media':>9}{'peggiore':>10}")]

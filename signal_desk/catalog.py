@@ -13,6 +13,7 @@ un'estrazione e completa lo YAML; i file presi così come sono da forgedge funzi
 
 import glob
 import os
+import re
 import pickle
 
 import yaml
@@ -25,6 +26,7 @@ REQUIRED = ('ticker', 'expression', 'direction', 'entry_mode', 'buy_drop_pct', '
 DEFAULTS = {'buy_price_anchor': 'close', 'walk_forward_expectancy': 0.0, 'forgedge': None, 'extracted_from': None,
             'extracted_as': None}
 
+ALPHA_TIMEFRAME = re.compile(r'^ALPHA-.+?-(\d+[A-Za-z])-')       # ALPHA-SUIUSDC-1D-261226-15293
 
 def names(strategies_dir=STRATEGIES_DIR):
     return sorted(os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(strategies_dir, '*.yaml')))
@@ -41,7 +43,11 @@ def read_parameters(name, strategies_dir=STRATEGIES_DIR):
         raise ValueError(f"nel file .yaml manca {', '.join(missing)}")
     if content['direction'] != 'long':
         raise ValueError(f"è {content['direction']}: si opera solo long")
-    return {**DEFAULTS, **content, 'extracted_as': content.get('extracted_as') or content.get('alpha_id'), 'name': name}
+    extracted = content.get('extracted_as') or content.get('alpha_id')
+    bars = ALPHA_TIMEFRAME.match(str(extracted))
+    if bars and bars.group(1).lower() != '1d':
+        raise ValueError(f"è una regola {bars.group(1).lower()}: il servizio gira una volta al giorno ed esegue solo regole 1d")
+    return {**DEFAULTS, **content, 'extracted_as': extracted, 'name': name}
 
 
 # Versioni di forgedge le cui strategie danno gli stessi segnali con quella installata: si aggiungono solo dopo averlo
