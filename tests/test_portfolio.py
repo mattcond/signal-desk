@@ -244,6 +244,52 @@ class Trades(unittest.TestCase):
         self.assertEqual(os.listdir(self.folder), ['trades.csv'])
 
 
+class MarketFit(Base):
+    """AAA sale per metà del periodo e scende per l'altra metà; ogni operazione dura un giorno."""
+
+    def setUp(self):
+        step = mock.patch.object(portfolio, 'PHASE_DAYS', 5)
+        step.start()
+        self.addCleanup(step.stop)
+
+    def fit(self, days, path, **over):
+        level, hourly, daily = 100.0, {}, frame(DAY)
+        for i, change in enumerate(path):
+            level *= 1 + change
+            hourly[START + i * DAY + 12 * HOUR] = {'da qui': level}
+            daily.loc[i, ['open', 'high', 'low', 'close']] = level
+        read = lambda symbol, timeframe: daily if timeframe == '1d' else frame(HOUR, hourly)
+        p = portfolio.Portfolio([strategy('A', *days, **{'target_h': 0, 'sell_pct': 9.0, **over})], read)
+        return portfolio.market_fit(p, 'A'), p
+
+    def test_chi_segue_il_titolo_dipende_dalla_fase(self):
+        fit, _ = self.fit(range(2, 55), [0.01] * 30 + [-0.01] * 30)
+        self.assertAlmostEqual(fit['alpha'], 0.0, delta=0.001)
+        self.assertAlmostEqual(fit['beta'], 0.1 / 30, delta=0.0005)       # 10% al mese è un terzo di punto al giorno
+        self.assertLess(fit['beta_p'], 0.001)
+        self.assertAlmostEqual(fit['phases']['in salita'][1], 0.01, delta=0.001)
+        self.assertAlmostEqual(fit['phases']['in discesa'][1], -0.01, delta=0.001)
+
+    def test_chi_guadagna_in_ogni_fase_ha_alpha_e_non_beta(self):
+        path = [0.01, 0.01, 0.01, -0.01] * 7 + [0.0, 0.0] + [-0.02, -0.02, 0.01, -0.01] * 7      # compra prima dei +1%
+        fit, p = self.fit([i - 1 for i, change in enumerate(path) if change > 0 and 2 < i < 55], path)
+        self.assertAlmostEqual(fit['alpha'], 0.01, places=4)
+        self.assertAlmostEqual(fit['beta'], 0.0, places=4)
+        self.assertLess(fit['alpha_p'], 0.001)
+        text = '\n'.join(portfolio.advantage_table(p, ['A'], Style(False), extended=True))
+        self.assertRegex(text, r'\nA +\+1\.0%\* +\+0\.0% ')
+        self.assertRegex(text, r'con il titolo in discesa \+1\.0% \(\d+ op\.\)')
+
+    def test_p_value(self):                                                  # dalle tavole della t di Student
+        for t, freedom, expected in ((2.228, 10, 0.05), (-2.228, 10, 0.05), (2.750, 30, 0.01), (2.000, 60, 0.05), (0, 9, 1)):
+            self.assertAlmostEqual(portfolio.p_value(t, freedom), expected, places=4)
+
+    def test_poche_operazioni(self):
+        fit, p = self.fit([3, 9], [0.01] * DAYS)
+        self.assertIsNone(fit)
+        self.assertRegex('\n'.join(portfolio.advantage_table(p, ['A'], Style(False))), r'\nA +- +- ')
+
+
 class Correlation(Base):
     def setUp(self):
         # AAA e BBB fanno lo stesso percorso, CCC quello opposto

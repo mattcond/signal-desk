@@ -52,6 +52,10 @@ Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, c
 cambiare. Con `--config` si possono aggiungere solo `--dry-run`, che controlla file e candele, e `--list-kpi`, che stampa i
 nomi dei KPI costruiti da quella configurazione, da usare in `kpi.lags`.
 
+Con `--walk-steps 4` l'estrazione viene rifatta anticipando l'holdout di sei mesi alla volta (`--walk-months`), e il report
+mostra in quanti passi ogni regola veniva già estratta (`scripts.report <run> --sort steps`). Una regola che torna a ogni passo
+è stabile, non per questo guadagnerà. Il tempo cresce con i passi; quelli con meno di `min_train_bars` candele vengono saltati.
+
 Per provare una configurazione e poter tornare indietro:
 
 ```bash
