@@ -192,5 +192,69 @@ class CsvReading(unittest.TestCase):
         self.assertEqual(list(df.columns), data.CANDLE_COLUMNS)
 
 
+
+class Timeframe(unittest.TestCase):
+    def setUp(self):
+        n = 72
+        self.hours = pd.DataFrame({'open_time': np.arange(n) * 3_600_000, 'open': np.arange(n) + 100.0,
+                                   'high': np.arange(n) + 101.0, 'low': np.arange(n) + 99.0,
+                                   'close': np.arange(n) + 100.5, 'volume': 2.0})
+
+    def test_candele_composte_dalle_1h(self):
+        bars = mr.aggregate(self.hours.drop(index=5), '4h')            # manca un'ora: quella candela si scarta
+        self.assertEqual(bars['open_time'].tolist()[:2], [0, 8 * 3_600_000])
+        self.assertEqual(bars.iloc[1][['open', 'high', 'low', 'close', 'volume']].tolist(), [108.0, 112.0, 107.0, 111.5, 8.0])
+
+    def test_la_fonte_ha_la_precedenza(self):
+        empty, own = self.hours.iloc[:0], self.hours.iloc[:3]
+        read = {'1h': self.hours, '4h': own, '6h': empty, '1d': empty}.get
+        self.assertIs(mr.read_bars(read, '4h')[0], own)
+        self.assertEqual(len(mr.read_bars(read, '6h')[0]), 12)
+        self.assertTrue(mr.read_bars(read, '1d')[0].empty)              # le 1d devono esserci
+        self.assertIs(mr.read_bars(read, '1h')[0], self.hours)
+
+    def test_valori_ammessi(self):
+        for good in ('1h', '4h', '12h', '1d'):
+            mr.check_timeframe(good)
+        for bad in ('5h', '15m', '2d', 'ora'):
+            with self.assertRaises(ValueError):
+                mr.check_timeframe(bad)
+
+    @staticmethod
+    def arguments(*argv, **forge):
+        args = mr.build_parser().parse_args(argv)
+        args.forge, args.composition = forge, {}
+        return args
+
+    def test_soglie_passate_a_forge(self):
+        def configs(*argv, **forge):
+            with mock.patch('forgedge.forge') as run:
+                mr.run_forge(None, 'AAA', self.arguments(*argv, **forge))
+            sent = run.call_args.kwargs
+            return sent['event_discovery_config'].gate_params, sent['rule_discovery_config'].criteria, sent['timeframe']
+        gate, plain, _ = configs('--min-tpm', '2', '--dispersion-margin', '2')
+        self.assertEqual((gate.tpm_mode, gate.min_tpm, gate.dispersion_margin), ('floor', 2.0, 2.0))
+        gate, capped, _ = configs('--min-tpm', '2', '--max-tpm', '8')
+        self.assertEqual((gate.tpm_mode, gate.min_tpm, gate.tpm_tolerance), ('ranged', 5.0, 3.0))
+        self.assertEqual(capped.min_tpm, plain.min_tpm)                         # il tetto non allenta il backtest
+        self.assertEqual(configs('--max-tpm', '8', '--rd-min-tpm', '3')[1].min_tpm, 3.0)
+        gate, _, timeframe = configs('--timeframe', '4h')
+        self.assertEqual((timeframe, gate.min_tpm), ('4H', 6.0))
+        with self.assertRaisesRegex(ValueError, 'indicato due volte'):
+            mr.density(self.arguments('--rd-min-tpm', '3', rd_min_tpm=2))
+
+    def test_densita(self):
+        def density(*argv):
+            return mr.density(self.arguments(*argv))
+        self.assertEqual(density()[:2], ('floor', 1.0))
+        self.assertEqual(density('--timeframe', '4h')[:2], ('floor', None))       # decide il preset
+        self.assertEqual(density('--min-tpm', '2', '--max-tpm', '8'), ('ranged', 5.0, 3.0))
+        for argv, expected in ((('--max-tpm', '1'), 'più basso'), (('--timeframe', '1h', '--max-tpm', '40'), 'serve anche min_tpm'),
+                               (('--tpm-mode', 'ranged', '--max-tpm', '9'), 'solo con tpm_mode floor'),
+                               (('--timeframe', '1h', '--tpm-mode', 'ranged'), 'serve min_tpm')):
+            with self.assertRaisesRegex(ValueError, expected):
+                density(*argv)
+
+
 if __name__ == '__main__':
     unittest.main()

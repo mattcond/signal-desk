@@ -36,6 +36,25 @@ class RunTimeTest(unittest.TestCase):
         self.assertEqual(replay.run_time_ms(ms(2026, 7, 5)), ms(2026, 7, 5, 6))
 
 
+class ShorterBarsTest(unittest.TestCase):
+    STEP = 4 * HOUR
+
+    def play(self, changes=None, **over):
+        return replay.replay_signal(hourly(changes), D0, 100.0, params(**over), step=self.STEP)
+
+    def test_compra_alla_chiusura_della_candela_a_qualunque_ora(self):
+        res = self.play()                                          # segnale 00-04, comprato alle 4, tenuto 3 candele
+        self.assertEqual((res['run'], res['end'], res['target_hit']), (D0 + 4 * HOUR, D0 + 16 * HOUR, False))
+        res = self.play({D0 + 9 * HOUR: {'high': 106.0}})
+        self.assertEqual((res['end'], res['target_hit']), (D0 + 9 * HOUR, True))
+
+    def test_il_limite_vale_per_le_candele_indicate(self):
+        limit = {'entry_mode': 'limit', 'buy_drop_pct': 0.02}
+        self.assertFalse(self.play({D0 + 8 * HOUR: {'low': 97.0}}, **limit)['filled'])          # una candela: 04-08
+        res = self.play({D0 + 7 * HOUR: {'low': 97.0}}, **limit)
+        self.assertEqual((res['filled'], res['entry'], res['end']), (True, 98.0, D0 + 16 * HOUR))
+
+
 class MarketTest(unittest.TestCase):
     def test_compra_alle_8_del_giorno_dopo_e_chiude_alla_scadenza(self):
         entry, expiry = D0 + DAY + 7 * HOUR, D0 + 4 * DAY + 7 * HOUR

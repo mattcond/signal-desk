@@ -9,6 +9,9 @@ Qui invece:
 * il limite di vendita è attivo subito dopo l'acquisto;
 * la scadenza si chiude al primo giro utile dopo la chiusura della candela 1d prevista dal backtest.
 
+Con un timeframe più breve (`step`) non c'è un giro a ora fissa: si compra appena chiude la candela del segnale e si chiude
+appena finisce quella della scadenza. È ciò che farebbe un automatismo, non una persona.
+
 Solo long. Nessuna dipendenza da forgedge: sono funzioni pure su array.
 """
 
@@ -36,15 +39,18 @@ class Hourly:
         return i
 
 
-def replay_signal(hourly, day_open_ms, anchor_price, params, hour=RUN_HOUR, tz=TIMEZONE):
+def replay_signal(hourly, bar_open_ms, anchor_price, params, hour=RUN_HOUR, tz=TIMEZONE, step=DAY_MS):
     """
-    Rigioca il segnale della candela 1d aperta a `day_open_ms`.
+    Rigioca il segnale della candela aperta a `bar_open_ms` e lunga `step` (1d se non indicato).
 
     `params` è un dizionario con entry_mode, buy_drop_pct, buy_delay_bar, sell_pct, target_h, fee.
     Ritorna None se i dati 1h non bastano (buco o storia finita), altrimenti un dizionario con:
     run (istante del messaggio), end (istante in cui l'operazione si libera), filled, entry, exit, net, target_hit.
     """
-    t0 = run_time_ms(day_open_ms + DAY_MS, hour, tz)
+    def act(bar_ms):                           # quando si può agire dopo l'inizio di una candela
+        return run_time_ms(bar_ms, hour, tz) if step == DAY_MS else bar_ms
+
+    t0 = act(bar_open_ms + step)
     i = hourly.first_at_or_after(t0)
     if i is None:
         return None
@@ -56,7 +62,7 @@ def replay_signal(hourly, day_open_ms, anchor_price, params, hour=RUN_HOUR, tz=T
         if hourly.open[i] <= limit:            # alle 8 il prezzo è già sotto il limite: si esegue subito
             fill_i, price, first_tp = i, hourly.open[i], i
         else:
-            stop = run_time_ms(day_open_ms + DAY_MS * (1 + params['buy_delay_bar']), hour, tz)
+            stop = act(bar_open_ms + step * (1 + params['buy_delay_bar']))
             end_i = hourly.first_at_or_after(stop)
             if end_i is None:
                 return None
@@ -66,8 +72,8 @@ def replay_signal(hourly, day_open_ms, anchor_price, params, hour=RUN_HOUR, tz=T
             fill_i, price = i + int(touched[0]), limit
             first_tp = fill_i + 1              # dentro la stessa ora l'ordine degli eventi non si conosce
 
-    fill_day = int(hourly.t[fill_i]) // DAY_MS * DAY_MS
-    expiry = run_time_ms(fill_day + DAY_MS * (params['target_h'] + 1), hour, tz)
+    fill_bar = int(hourly.t[fill_i]) // step * step
+    expiry = act(fill_bar + step * (params['target_h'] + 1))
     exp_i = hourly.first_at_or_after(expiry)
     if exp_i is None:                          # non ancora scaduta: si scarta, anche se il target fosse già preso
         return None

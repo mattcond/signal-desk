@@ -153,6 +153,13 @@ class CatalogTest(Base):
         with self.assertRaisesRegex(ValueError, 'estratta con forgedge 0.1.0'):
             catalog.read_strategy('AAA-101', self.strategies_dir)
 
+    def test_solo_regole_1d(self):
+        self.edit('AAA-101', extracted_as='ALPHA-AAA-4H-1-101')                      # copiata a mano
+        with self.assertRaisesRegex(ValueError, 'è una regola 4h'):
+            catalog.read_parameters('AAA-101', self.strategies_dir)
+        with self.assertRaisesRegex(ValueError, "l'estrazione r è a 4h"):
+            activate.parameters('r', {**self.manifest, 'timeframe': '4h'}, self.manifest['rules'][0])
+
     def test_i_file_di_forgedge_bastano(self):
         self.edit('AAA-101', buy_price_anchor=None, walk_forward_expectancy=None, forgedge=None, extracted_from=None,
                   extracted_as=None, alpha_id='ALPHA-AAA-1D-1-101')
