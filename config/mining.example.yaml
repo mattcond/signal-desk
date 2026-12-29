@@ -11,6 +11,8 @@ symbol_table:               # tabella dei simboli; vuoto: SYMBOL_TABLE di .env, 
 csv:                        # file di candele, solo se non si usa il database
 symbols:                    # lista, es. [DOGEUSDC, SUIUSDC]; vuoto: tutti
 holdout_start: 2026-01-01   # forge vede solo le candele precedenti
+walk_steps: 0               # rifà l'estrazione anticipando l'holdout: numero di passi, es. 4 (0: spento)
+walk_months: 6              # mesi fra un passo e l'altro
 min_train_bars: 700         # candele 1d minime prima dell'holdout
 min_holdout_bars: 180       # e dopo
 allow_gaps: false           # true: prosegue anche se manca più dell'1% delle candele

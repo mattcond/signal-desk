@@ -24,9 +24,15 @@ import shutil
 import statistics
 import sys
 
+if __package__ in (None, ''):                          # lanciato come file
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scripts.walk import WALK_FILE
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_TRADES = 5       # sotto, in un periodo, la solidità non si calcola
-SORTS = {'solid-ho': 'solid_ho', 'solid': 'solid', 'wf': 'wf_exp', 'train': 'is_one_exp', 'holdout': 'ho_one_exp', 'trades': 'ho_one_n'}
+SORTS = {'solid-ho': 'solid_ho', 'solid': 'solid', 'wf': 'wf_exp', 'train': 'is_one_exp', 'holdout': 'ho_one_exp', 'trades': 'ho_one_n',
+         'steps': 'found'}
 COLUMNS = (('regola', 7, '<'), ('acquisto', 8, '<'), ('target', 7, '>'), ('giorni', 6, '>'), ('solid', 8, '>'),
            ('solid-ho', 8, '>'),
            ('walk-fwd', 9, '>'),
@@ -104,8 +110,10 @@ def load(run_id, reports_dir, strategies_dir):
             for t in read_csv(os.path.join(folder, 'trades.csv')):
                 trades.setdefault(t['alpha_id'], []).append(t)
             rules = read_csv(os.path.join(folder, 'rules.csv'))
+            walked = {w['alpha_id']: w for w in read_csv(os.path.join(folder, WALK_FILE))}
             for r in rules:
                 own = trades.get(r['alpha_id'], [])
+                r['found'], r['steps'] = (walked.get(r['alpha_id'], {}).get(k) for k in ('found', 'steps'))
                 r['solid'], r['solid_ho'] = solidity(own, ['is']), solidity(own, ['is', 'ho'])
             out[symbol] = {'run': run, 'rules': rules, 'trades': trades,
                            'limits': read_csv(os.path.join(folder, 'limits.csv')),
@@ -197,7 +205,8 @@ def rules_text(symbol, d, args, style):
     shown = rules if args.top == 0 else rules[:args.top]
     if args.years:
         return '\n'.join(lines + years_table(shown, d, args, style) + more(rules, shown, style))
-    lines.append(style.dim('  ' + ' '.join(f'{name:{align}{width}}' for name, width, align in COLUMNS)))
+    columns = COLUMNS + ((('passi', 6, '>'),) if any(r['steps'] for r in shown) else ())
+    lines.append(style.dim('  ' + ' '.join(f'{name:{align}{width}}' for name, width, align in columns)))
     for r in shown:
         mark = '●' if r['alpha_id'] in d['active'] else ' ' if in_catalog(r) else '✗'
         cells = [f"{short_id(r['alpha_id']):<7}", f"{'mercato' if r['entry_mode'] == 'market' else 'limite':<8}",
@@ -206,7 +215,7 @@ def rules_text(symbol, d, args, style):
                  style.signed(r['is_one_exp'], 8), count(r['is_one_n']).rjust(5), style.signed(r['ho_one_exp'], 8),
                  count(r['ho_one_n']).rjust(5),
                  ('-' if r['ho_one_win'] is None else f"{r['ho_one_win']:.0%}").rjust(6),
-                 style.signed(r['ho_one_worst'], 9)]
+                 style.signed(r['ho_one_worst'], 9)] + ([f"{r['found']:.0f}/{r['steps']:.0f}".rjust(6)] if r['steps'] else [])
         lines += [f'{mark} ' + ' '.join(cells), '  ' + style.dim(clip(r['expression'], args.width - 2))]
     return '\n'.join(lines + more(rules, shown, style))
 
@@ -277,7 +286,7 @@ def build_parser():
     p.add_argument('--all', action='store_true', help="anche le regole scartate dal filtro sull'holdout (✗)")
     p.add_argument('--years', action='store_true', help="rendimento medio e operazioni anno per anno")
     p.add_argument('--sort', default='solid-ho', choices=list(SORTS),
-                   help="ordine: solid guarda solo il train, solid-ho (predefinito) anche l'holdout")
+                   help="ordine: steps mette prima le regole estratte in più passi (--walk-steps); solid guarda solo il train, solid-ho (predefinito) anche l'holdout")
     p.add_argument('--top', type=int, default=10, help="regole per simbolo; 0 per tutte")
     p.add_argument('--width', type=int, default=0, help="larghezza delle righe (predefinita: il terminale)")
     p.add_argument('--reports-dir', default=os.path.join(ROOT, 'reports'))

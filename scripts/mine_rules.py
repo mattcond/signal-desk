@@ -36,6 +36,8 @@ Da CSV (colonne symbol;timeframe;open_time;open;high;low;close;volume, con righe
     python -m scripts.mine_rules --csv candle.csv --symbol BTCUSDC
 
 Report, per simbolo:
+    signals.json    i giorni in cui scatta ogni regola tenuta
+    walk.csv        con --walk-steps: in quali passi ogni regola veniva già estratta (scripts/walk.py)
     summary.csv     una riga per candidato valutato da forge
     rules.csv       per ogni regola tenuta: walk-forward, backtest e replay, prima e dopo --holdout-start
     limits.csv      lo stesso replay con al massimo 1, 2, 3 e infinite operazioni insieme: serve a scegliere
@@ -69,7 +71,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts import mining_config, replay
+from scripts import mining_config, replay, walk
 from signal_desk.clock import local
 from signal_desk.data import (build_kpi, candle_symbols, lag_columns, list_symbols, normalize, read_candles, signal_of,
                               table_name)
@@ -325,7 +327,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
     import yaml
     import forgedge
 
-    cut = parse_utc(args.holdout_start)
+    cut = parse_utc(args.walk_cut or args.holdout_start)
     max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
     info = check_candles(daily, '1d', cut, args.min_train_bars, args.min_holdout_bars, max_gap)
     info_1h = check_candles(hours, '1h', cut, max_gap=max_gap)
@@ -336,7 +338,10 @@ def mine_symbol(symbol, args, daily, hours, run_id):
 
     rules_dir = os.path.join(args.rules_dir, run_id, symbol)
     report_dir = os.path.join(args.reports_dir, run_id, symbol)
-    os.makedirs(rules_dir, exist_ok=True)
+    if args.walk_cut:                                # un passo intermedio: solo il report, niente catalogo
+        report_dir = walk.step_dir(report_dir, args.walk_cut)
+    else:
+        os.makedirs(rules_dir, exist_ok=True)
     os.makedirs(report_dir, exist_ok=True)
 
     t0 = time.monotonic()
@@ -359,7 +364,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
         limits += by_limit
         operations += trades
         params = row['rule'].params
-        exported = args.no_holdout_filter or survives_holdout(numbers, args.min_holdout_trades)
+        exported = not args.walk_cut and (args.no_holdout_filter or survives_holdout(numbers, args.min_holdout_trades))
         table.append({'alpha_id': alpha_id, 'exported': exported, 'verdict': row['verdict'], 'expression': row['rule'].expression,
                       'entry_mode': params.buy_type, 'sell_pct': float(params.sell_pct),
                       'target_h': int(params.target_h), 'wf_n': row['oos_n'], 'wf_exp': row['oos_exp'], **numbers})
@@ -367,6 +372,9 @@ def mine_symbol(symbol, args, daily, hours, run_id):
             rules.append(manifest_rule(row, numbers))
     if rules:
         export_kept(result, [r['alpha_id'] for r in rules], rules_dir, args.kpi)
+    opened = kpi['open_dt'].dt.strftime('%Y-%m-%d').to_numpy()
+    with open(os.path.join(report_dir, 'signals.json'), 'w', encoding='utf-8') as f:     # i giorni in cui scatta ogni regola
+        json.dump({alpha_id: opened[signal_of(by_id[alpha_id]['candidate'], kpi)].tolist() for alpha_id in kept}, f)
     pd.DataFrame(table).to_csv(os.path.join(report_dir, 'rules.csv'), index=False)
     pd.DataFrame(limits).to_csv(os.path.join(report_dir, 'limits.csv'), index=False)
     pd.DataFrame(operations).to_csv(os.path.join(report_dir, 'trades.csv'), index=False)
@@ -375,8 +383,9 @@ def mine_symbol(symbol, args, daily, hours, run_id):
             'data_last': info['last'], 'run_hour': args.run_hour, 'timezone': replay.TIMEZONE,
             'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'),
             'forgedge': forgedge.__version__}
-    with open(os.path.join(rules_dir, 'manifest.yaml'), 'w', encoding='utf-8') as f:
-        yaml.safe_dump({**meta, 'kpi': args.kpi, 'rules': rules}, f, sort_keys=False, allow_unicode=True, width=200)
+    if not args.walk_cut:
+        with open(os.path.join(rules_dir, 'manifest.yaml'), 'w', encoding='utf-8') as f:
+            yaml.safe_dump({**meta, 'kpi': args.kpi, 'rules': rules}, f, sort_keys=False, allow_unicode=True, width=200)
 
     def positive(column):
         return int(sum(1 for r in table if (r.get(column) or 0) > 0))
@@ -387,7 +396,8 @@ def mine_symbol(symbol, args, daily, hours, run_id):
         json.dump({**meta, 'data_1d': info, 'data_1h': info_1h, 'seconds_forge': seconds, 'counts': counts,
                    'params': {k: v for k, v in vars(args).items() if k not in ('symbol', 'run_id', 'csv', 'worker')},
                    'python': sys.version.split()[0]}, f, indent=2, ensure_ascii=False, default=str)
-    print(f"{symbol}: {json.dumps(counts)}\n  regole in {rules_dir}\n  report in {report_dir}", flush=True)
+    print(f"{symbol}: {json.dumps(counts)}\n" + (f'  regole in {rules_dir}\n' if not args.walk_cut else '')
+          + f'  report in {report_dir}', flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -404,6 +414,11 @@ def build_parser():
     p.add_argument('--candle-table', help="tabella delle candele, anche schema.tabella (predefinita: CANDLE_TABLE in .env)")
     p.add_argument('--symbol-table', help="tabella dei simboli (predefinita: SYMBOL_TABLE in .env)")
     p.add_argument('--csv', help="legge le candele da un CSV invece che dal database")
+    p.add_argument('--walk-steps', type=int, default=0,
+                   help="rifà l'estrazione anticipando l'holdout, per vedere quali regole tornano a ogni passo: numero di "
+                        "passi, compreso quello di --holdout-start (0: spento)")
+    p.add_argument('--walk-months', type=int, default=6, help="mesi fra un passo e l'altro")
+    p.add_argument('--walk-cut', help=argparse.SUPPRESS)
     p.add_argument('--preset', default='balanced', choices=['sniper', 'balanced', 'sweep', 'burst'])
     p.add_argument('--min-tpm', type=float, default=1.0,
                    help="attivazioni al mese: minimo con floor, centro della banda con ranged")
@@ -522,8 +537,14 @@ def main(argv=None):
     if not args.worker and not args.dry_run:
         failed = []
         base = strip_symbols(argv) + ['--run-id', run_id, '--worker']
+        dates = walk.cuts(args.holdout_start, args.walk_steps, args.walk_months)[:-1] if args.walk_steps > 1 else []
         for symbol in symbols:
-            code = subprocess.run([sys.executable, os.path.abspath(__file__)] + base + ['--symbol', symbol]).returncode
+            command = [sys.executable, os.path.abspath(__file__)] + base + ['--symbol', symbol]
+            for date in dates:                           # un passo che non riesce non toglie l'estrazione
+                subprocess.run(command + ['--walk-cut', date])
+            code = subprocess.run(command).returncode
+            if dates and not code:
+                print(walk.summary(symbol, walk.track(os.path.join(args.reports_dir, run_id, symbol), dates)), flush=True)
             if code:
                 failed.append(symbol)
                 if code < 0:
@@ -547,7 +568,8 @@ def main(argv=None):
             warnings.filterwarnings('ignore')
             mine_symbol(symbol, args, daily, hours, run_id)
         except Exception as e:
-            print(f"{symbol}: errore: {type(e).__name__}: {e}", file=sys.stderr)
+            step = f' (passo {args.walk_cut}, saltato)' if args.walk_cut else ''
+            print(f"{symbol}: errore{step}: {type(e).__name__}: {e}", file=sys.stderr)
             code = 1
     return code
 
