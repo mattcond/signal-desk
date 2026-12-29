@@ -5,6 +5,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -78,6 +79,42 @@ class ConfigCopies(unittest.TestCase):
         for argv in (['--backup-config', '--restore-config', 'x'], ['--backup-config', '--dry-run']):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 mine_rules.main(argv)
+
+
+class RunConfig(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder, self.saved = folder.name, os.path.join(folder.name, 'r', 'mining.yaml')
+
+    def mine(self, *argv):
+        """Lancia main senza estrarre: restituisce i comandi dei processi, uno per simbolo."""
+        with mock.patch.object(mine_rules.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mine_rules.main(list(argv)), 0)
+        return [call.args[0][2:] for call in run.call_args_list]
+
+    def test_copia_del_file_letta_da_tutti_i_simboli(self):
+        source, text = os.path.join(self.folder, 'mia.yaml'), f'# nota\nsymbols: [AAA, BBB]\nrun_id: r\nrules_dir: {self.folder}\n'
+        with open(source, 'w', encoding='utf-8') as f:
+            f.write(text)
+        self.assertEqual([c[:2] for c in self.mine('--config', source)], [['--config', self.saved]] * 2)
+        with open(self.saved, encoding='utf-8') as f:
+            self.assertEqual(f.read(), text)
+        self.assertEqual(len(self.mine('--config', self.saved)), 2)                 # si ripete dalla copia stessa
+
+    def test_dalle_opzioni_si_ottiene_un_file_equivalente(self):
+        given = ['--symbol', 'AAA', '--min-tpm', '3', '--grades', 'A,B,C', '--timeframe', '4h', '--no-holdout-filter',
+                 '--rules-dir', self.folder, '--run-id', 'r']
+        self.assertEqual(self.mine(*given)[0][:2], ['--min-tpm', '3'])
+        same, original = parse('--config', self.saved), parse(*given)
+        same.config = None
+        self.assertEqual(vars(same), vars(original))
+
+    def test_una_prova_non_scrive_nulla(self):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            mine_rules.main(['--dry-run', '--symbol', 'AAA', '--csv', 'manca.csv', '--rules-dir', self.folder, '--run-id', 'r'])
+        self.assertEqual(os.listdir(self.folder), [])
 
 
 class ConfigFile(unittest.TestCase):

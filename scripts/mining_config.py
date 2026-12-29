@@ -17,6 +17,7 @@ from signal_desk.clock import local, now_ms
 from signal_desk.data import resolve_kpi
 
 DEFAULT_CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'config', 'mining.yaml')
+RUN_CONFIG = 'mining.yaml'                           # in <rules-dir>/<run-id>/
 BACKUP_DIR = 'backup'                                # accanto al file di configurazione
 BACKUP_NAME = re.compile(r'(?P<stem>.+)_(?P<when>\d{8}-\d{6})(?P<extension>\.ya?ml)')
 
@@ -50,6 +51,27 @@ def parse(parser, argv):
             parser.error(f"{args.config}: {e}")
     args.kpi = args.kpi or resolve_kpi()
     return args
+
+
+# --- la configurazione di un'estrazione, accanto alle sue regole ----------------------------------------------------
+
+def save_run(parser, args, folder):
+    """
+    Scrive in `folder` la configurazione con cui parte un'estrazione e ne restituisce il percorso: una copia del file di
+    --config, commenti compresi, oppure le opzioni della riga di comando nella stessa forma.
+    """
+    import yaml
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, RUN_CONFIG)
+    if args.config:
+        if os.path.abspath(args.config) != os.path.abspath(path):
+            shutil.copyfile(args.config, path)
+        return path
+    options = {a.dest: getattr(args, a.dest) for a in parser._actions if a.dest not in INTERNAL}
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('# Opzioni della riga di comando con cui è stata lanciata questa estrazione\n')
+        yaml.safe_dump({'symbols': args.symbol or None, **options}, f, sort_keys=False, allow_unicode=True)
+    return path
 
 
 # --- copie del file di configurazione -----------------------------------------------------------------------------

@@ -11,7 +11,8 @@ Per ogni simbolo:
 4. tiene le regole EDGE/PARTIAL-EDGE solo long, con almeno --min-oos-trades trade fuori campione (walk-forward),
    expectancy netta positiva e non duplicate (segnali sovrapposti oltre --overlap-threshold con una regola migliore);
 5. rigioca ogni regola tenuta come si opererà davvero: acquisto alle 8 di Roma, limite di vendita subito attivo;
-6. scrive il report di tutte in <reports-dir>/<run-id>/<simbolo>/ e il catalogo in <rules-dir>/<run-id>/<simbolo>/.
+6. copia la configurazione usata in <rules-dir>/<run-id>/mining.yaml: per ripetere un'estrazione basta passarla a --config;
+7. scrive il report di tutte in <reports-dir>/<run-id>/<simbolo>/ e il catalogo in <rules-dir>/<run-id>/<simbolo>/.
    Nel catalogo entrano solo le regole che nell'holdout, rigiocate con una operazione alla volta, sono positive e
    hanno almeno --min-holdout-trades operazioni (--no-holdout-filter per averle tutte). Per
    usarne una: scripts.activate.
@@ -574,7 +575,8 @@ def copy_config(args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    args = mining_config.parse(build_parser(), argv)
+    parser = build_parser()
+    args = mining_config.parse(parser, argv)
     if args.backup_config or args.restore_config is not None:
         return copy_config(args)
     if args.list_kpi:
@@ -597,7 +599,10 @@ def main(argv=None):
     # Un processo per simbolo: la memoria si libera a ogni giro e, se uno viene ucciso, lo si vede da qui.
     if not args.worker and not args.dry_run:
         failed = []
-        base = strip_symbols(argv) + ['--run-id', run_id, '--worker']
+        saved = mining_config.save_run(parser, args, os.path.join(args.rules_dir, run_id))
+        # tutti i simboli leggono la copia: modificare il file durante l'estrazione non la cambia a metà
+        base = (['--config', saved] if args.config else strip_symbols(argv)) + ['--run-id', run_id, '--worker']
+        print(f'Estrazione {run_id}, configurazione in {saved}', flush=True)
         dates = walk.cuts(args.holdout_start, args.walk_steps, args.walk_months)[:-1] if args.walk_steps > 1 else []
         for symbol in symbols:
             command = [sys.executable, os.path.abspath(__file__)] + base + ['--symbol', symbol]

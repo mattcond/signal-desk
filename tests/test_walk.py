@@ -1,6 +1,8 @@
 """scripts/walk.py: quali regole tornano a ogni passo, su report scritti a mano."""
 
+import contextlib
 import csv
+import io
 import json
 import os
 import tempfile
@@ -60,9 +62,10 @@ class Track(unittest.TestCase):
 
 class Command(unittest.TestCase):
     def calls(self, *argv):
-        with mock.patch.object(mine_rules.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(mine_rules.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
                 mock.patch.object(walk, 'track', return_value=[]) as track:
-            mine_rules.main(['--symbol', 'AAA', '--run-id', 'r', *argv])
+            mine_rules.main(['--symbol', 'AAA', '--run-id', 'r', '--rules-dir', folder, *argv])
         return [c.args[0][c.args[0].index('--walk-cut') + 1] if '--walk-cut' in c.args[0] else 'ultimo'
                 for c in run.call_args_list], track.call_count
 
