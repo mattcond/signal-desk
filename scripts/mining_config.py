@@ -8,6 +8,7 @@ descrive da solo un'intera estrazione. Nel file le chiavi sono le stesse opzioni
     composition  quali gradi si combinano e quante combinazioni si provano (GradePairingConfig di forgedge)
 """
 
+import itertools
 import os
 import re
 import shutil
@@ -58,20 +59,29 @@ def parse(parser, argv):
 def save_run(parser, args, folder):
     """
     Scrive in `folder` la configurazione con cui parte un'estrazione e ne restituisce il percorso: una copia del file di
-    --config, commenti compresi, oppure le opzioni della riga di comando nella stessa forma.
+    --config, commenti compresi, oppure le opzioni della riga di comando nella stessa forma. Se con lo stesso run_id c'è già
+    una configurazione diversa non la sostituisce: la nuova diventa mining_2.yaml, mining_3.yaml e così via.
     """
     import yaml
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, RUN_CONFIG)
     if args.config:
-        if os.path.abspath(args.config) != os.path.abspath(path):
-            shutil.copyfile(args.config, path)
-        return path
-    options = {a.dest: getattr(args, a.dest) for a in parser._actions if a.dest not in INTERNAL}
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write('# Opzioni della riga di comando con cui è stata lanciata questa estrazione\n')
-        yaml.safe_dump({'symbols': args.symbol or None, **options}, f, sort_keys=False, allow_unicode=True)
-    return path
+        with open(args.config, 'rb') as f:
+            content = f.read()
+    else:
+        options = {a.dest: getattr(args, a.dest) for a in parser._actions if a.dest not in INTERNAL}
+        content = ('# Opzioni della riga di comando con cui è stata lanciata questa estrazione\n' + yaml.safe_dump(
+            {'symbols': args.symbol or None, **options}, sort_keys=False, allow_unicode=True)).encode('utf-8')
+    stem, ext = os.path.splitext(RUN_CONFIG)
+    for n in itertools.count(1):
+        path = os.path.join(folder, RUN_CONFIG if n == 1 else f'{stem}_{n}{ext}')
+        try:
+            with open(path, 'xb') as f:                  # fallisce se esiste, anche con due estrazioni lanciate insieme
+                f.write(content)
+            return path
+        except FileExistsError:
+            with open(path, 'rb') as f:
+                if f.read() == content:
+                    return path
 
 
 # --- copie del file di configurazione -----------------------------------------------------------------------------

@@ -97,6 +97,7 @@ Gli stessi dati sono nei file:
   scegliere `MAX_PER_SYMBOL` in `.env`; `tot` e `dd` sono in multipli dell'importo di una operazione, `max_open` è
   quante ne servono insieme.
 - `rules/<run>/mining.yaml`: la configurazione con cui è stata eseguita. Per ripeterla: `mine_rules --config` con quel file.
+  Riusando lo stesso `run_id` con una configurazione diversa la nuova diventa `mining_2.yaml`.
 - `rules/<run>/<simbolo>/`: il catalogo dell'estrazione. Contiene solo le regole positive e con almeno 10 operazioni
   nell'holdout (`--min-holdout-trades`; `--no-holdout-filter` per averle tutte): le altre restano in `rules.csv`, con
   `exported` falso. È un veto, non una garanzia.

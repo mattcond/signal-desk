@@ -103,6 +103,13 @@ class RunConfig(unittest.TestCase):
             self.assertEqual(f.read(), text)
         self.assertEqual(len(self.mine('--config', self.saved)), 2)                 # si ripete dalla copia stessa
 
+    def test_stesso_id_con_un_altra_configurazione(self):
+        given = ['--rules-dir', self.folder, '--run-id', 'r', '--symbol']
+        for symbol in ('AAA', 'BBB', 'AAA'):
+            self.mine(*given, symbol)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.saved))), ['mining.yaml', 'mining_2.yaml'])
+        self.assertEqual(parse('--config', self.saved).symbol, ['AAA'])            # la prima non si tocca
+
     def test_dalle_opzioni_si_ottiene_un_file_equivalente(self):
         given = ['--symbol', 'AAA', '--min-tpm', '3', '--grades', 'A,B,C', '--timeframe', '4h', '--no-holdout-filter',
                  '--rules-dir', self.folder, '--run-id', 'r']
