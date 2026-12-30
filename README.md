@@ -58,7 +58,8 @@ ma non attivare. `--min-tpm` dice quante volte al mese deve scattare una regola,
 `--dispersion-margin` quanto le attivazioni possono addensarsi in pochi mesi.
 
 Con `--walk-steps 4` l'estrazione viene rifatta anticipando l'holdout di sei mesi alla volta (`--walk-months`), e il report
-mostra in quanti passi ogni regola veniva già estratta (`scripts.report <run> --sort steps`). Una regola che torna a ogni passo
+mostra con un simbolo per passo dove ogni regola veniva già estratta (`scripts.report <run> --sort steps`): `–·◧■` è un passo
+saltato, uno in cui non c'era, uno con una regola simile, e l'ultimo. Una regola che torna a ogni passo
 è stabile, non per questo guadagnerà. Il tempo cresce con i passi; quelli con meno di `min_train_bars` candele vengono saltati.
 
 Per provare una configurazione e poter tornare indietro:

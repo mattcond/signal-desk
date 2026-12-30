@@ -607,7 +607,9 @@ def main(argv=None):
         for symbol in symbols:
             command = [sys.executable, os.path.abspath(__file__)] + base + ['--symbol', symbol]
             for date in dates:                           # un passo che non riesce non toglie l'estrazione
-                subprocess.run(command + ['--walk-cut', date])
+                step = subprocess.run(command + ['--walk-cut', date]).returncode
+                if step < 0:                             # ucciso: non ha potuto scrivere il motivo
+                    walk.skip(walk.step_dir(os.path.join(args.reports_dir, run_id, symbol), date), killed_reason(-step))
             code = subprocess.run(command).returncode
             if dates and not code:
                 print(walk.summary(symbol, walk.track(os.path.join(args.reports_dir, run_id, symbol), dates)), flush=True)
@@ -639,6 +641,8 @@ def main(argv=None):
             step = f' (passo {args.walk_cut}, saltato)' if args.walk_cut else ''
             print(f"{symbol}: errore{step}: {type(e).__name__}: {e}", file=sys.stderr)
             code = 1
+            if args.walk_cut:
+                walk.skip(walk.step_dir(os.path.join(args.reports_dir, run_id, symbol), args.walk_cut), e)
     return code
 
 

@@ -27,12 +27,12 @@ import sys
 if __package__ in (None, ''):                          # lanciato come file
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.walk import WALK_FILE
+from scripts import walk
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_TRADES = 5       # sotto, in un periodo, la solidità non si calcola
 SORTS = {'solid-ho': 'solid_ho', 'solid': 'solid', 'wf': 'wf_exp', 'train': 'is_one_exp', 'holdout': 'ho_one_exp', 'trades': 'ho_one_n',
-         'steps': 'found'}
+         'steps': 'walk_rank'}
 COLUMNS = (('regola', 7, '<'), ('acquisto', 8, '<'), ('target', 7, '>'), ('durata', 6, '>'), ('solid', 8, '>'),
            ('solid-ho', 8, '>'),
            ('walk-fwd', 9, '>'),
@@ -110,12 +110,15 @@ def load(run_id, reports_dir, strategies_dir):
             for t in read_csv(os.path.join(folder, 'trades.csv')):
                 trades.setdefault(t['alpha_id'], []).append(t)
             rules = read_csv(os.path.join(folder, 'rules.csv'))
-            walked = {w['alpha_id']: w for w in read_csv(os.path.join(folder, WALK_FILE))}
+            walked = {w['alpha_id']: w for w in read_csv(os.path.join(folder, walk.WALK_FILE))}
             for r in rules:
                 own = trades.get(r['alpha_id'], [])
-                r['found'], r['steps'] = (walked.get(r['alpha_id'], {}).get(k) for k in ('found', 'steps'))
+                w = walked.get(r['alpha_id'])
+                r['walk'], r['passi'] = (walk.outcomes(w), walk.symbols(w)) if w else ({}, '')
+                r['walk_rank'] = w['found'] + w['streak'] / 1000 if w else None      # a parità di passi, i più consecutivi
                 r['solid'], r['solid_ho'] = solidity(own, ['is']), solidity(own, ['is', 'ho'])
-            out[symbol] = {'run': run, 'rules': rules, 'trades': trades,
+            skipped = sorted({cut for r in rules for cut, v in r['walk'].items() if v == 'saltato'})
+            out[symbol] = {'run': run, 'skipped': {cut: walk.skipped_reason(folder, cut) for cut in skipped}, 'rules': rules, 'trades': trades,
                            'limits': read_csv(os.path.join(folder, 'limits.csv')),
                            'active': active & {r['alpha_id'] for r in rules}}
     return out
@@ -211,9 +214,12 @@ def rules_text(symbol, d, args, style):
     if not rules:
         return '\n'.join(lines + ([f"(--all per vedere le {len(d['rules'])} scartate)"] if d['rules'] else []))
     shown = rules if args.top == 0 else rules[:args.top]
+    lines += [style.dim(clip(f'  passo {cut} saltato: {why}', args.width)) for cut, why in d['skipped'].items()]
+    legend = [style.dim('  ' + walk.LEGEND)] if any(r['passi'] for r in shown) else []
     if args.years:
-        return '\n'.join(lines + years_table(shown, d, args, style) + more(rules, shown, style))
-    columns = COLUMNS + ((('passi', 6, '>'),) if any(r['steps'] for r in shown) else ())
+        return '\n'.join(lines + years_table(shown, d, args, style) + more(rules, shown, style) + legend)
+    wide = steps_width(shown)
+    columns = COLUMNS + ((('passi', wide, '>'),) if wide else ())
     lines.append(style.dim('  ' + ' '.join(f'{name:{align}{width}}' for name, width, align in columns)))
     for r in shown:
         mark = '●' if r['alpha_id'] in d['active'] else ' ' if in_catalog(r) else '✗'
@@ -223,14 +229,19 @@ def rules_text(symbol, d, args, style):
                  style.signed(r['is_one_exp'], 8), count(r['is_one_n']).rjust(5), style.signed(r['ho_one_exp'], 8),
                  count(r['ho_one_n']).rjust(5),
                  ('-' if r['ho_one_win'] is None else f"{r['ho_one_win']:.0%}").rjust(6),
-                 style.signed(r['ho_one_worst'], 9)] + ([f"{r['found']:.0f}/{r['steps']:.0f}".rjust(6)] if r['steps'] else [])
+                 style.signed(r['ho_one_worst'], 9)] + ([r['passi'].rjust(wide)] if wide else [])
         lines += [f'{mark} ' + ' '.join(cells), '  ' + style.dim(clip(r['expression'], args.width - 2))]
-    return '\n'.join(lines + more(rules, shown, style))
+    return '\n'.join(lines + more(rules, shown, style) + legend)
 
 
 def more(rules, shown, style):
     left = len(rules) - len(shown)
     return [style.dim(f'  … altre {left}: --top 0 per vederle tutte')] if left else []
+
+
+def steps_width(rules):
+    longest = max(len(r['passi']) for r in rules)
+    return max(longest, len('passi')) if longest else 0
 
 
 def years_table(rules, d, args, style):
@@ -239,13 +250,14 @@ def years_table(rules, d, args, style):
         return ['  (manca trades.csv: rilancia l\'estrazione per avere i rendimenti per anno)']
     split = d['run']['holdout_start'][:4]
     years = sorted({y for r in rules for y in by_year(d['trades'].get(r['alpha_id'], []))})
-    lines = [style.dim(f"  {'regola':<7} {'solid':>8} {'solid-ho':>8} " + ' '.join(f"{y + ('*' if y >= split else ''):>12}" for y in years))]
+    wide = steps_width(rules)
+    lines = [style.dim(f"  {'regola':<7} {'solid':>8} {'solid-ho':>8} " + (f"{'passi':>{wide}} " if wide else '') + ' '.join(f"{y + ('*' if y >= split else ''):>12}" for y in years))]
     for r in rules:
         values = by_year(d['trades'].get(r['alpha_id'], []))
         cells = [style.signed(mean(values.get(y, [])), 7) + f"{f'({len(values.get(y, []))})':>5}" for y in years]
         mark = '●' if r['alpha_id'] in d['active'] else ' ' if in_catalog(r) else '✗'
         lines += [f"{mark} {short_id(r['alpha_id']):<7} {style.signed(r['solid'], 8)} {style.signed(r['solid_ho'], 8)} "
-                  + ' '.join(cells),
+                  + (r['passi'].rjust(wide) + ' ' if wide else '') + ' '.join(cells),
                   '  ' + style.dim(clip(r['expression'], args.width - 2))]
     return lines
 
@@ -263,7 +275,9 @@ def detail_text(symbol, r, d, style):
              f"compra  {entry}",
              f"vende   a {r['sell_pct']:+.1%}, o dopo {lasting(r, d['run'])} al massimo", '',
              f"walk-forward: {count(r['wf_n'])} trade, {style.signed(r['wf_exp'])} in media · solid {style.signed(r['solid'])} · "
-             f"solid-ho {style.signed(r['solid_ho'])}", '',
+             f"solid-ho {style.signed(r['solid_ho'])}",
+             *([f"passi: {r['passi']}  " + ' · '.join(f"{cut} {v or 'non c’era'}" for cut, v in r['walk'].items())]
+               if r['passi'] else []), '',
              style.bold(f"{'':<34}{'op.':>6}{'vinte':>8}{'media':>9}{'peggiore':>10}")]
     for period, name in (('is', 'train'), ('ho', 'holdout')):
         lines.append(f"{name + ', backtest di forge':<34}{count(r[period + '_bt_n']):>6}{'':>8}"

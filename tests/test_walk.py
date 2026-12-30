@@ -44,10 +44,10 @@ class Track(unittest.TestCase):
         self.step(walk.step_dir(self.folder, '2024-03-01'), {'3': ('q > 1', days(*range(10), 90))})
         rows = walk.track(self.folder, ['2024-01-01', '2024-02-01', '2024-03-01'])        # il primo passo non è riuscito
         self.assertEqual([(r['alpha_id'], r['2024-02-01'], r['2024-03-01'], r['found'], r['steps'], r['streak']) for r in rows],
-                         [('A', 'uguale', '', 2, 3, 1), ('B', 'simile', 'simile', 3, 3, 3), ('C', '', '', 1, 3, 1)])
-        self.assertEqual(walk.summary('AAA', rows), 'AAA: 3 regole su 3 passi: 1 in 3, 1 in 2, 1 in 1')
+                         [('A', 'uguale', '', 2, 4, 1), ('B', 'simile', 'simile', 3, 4, 3), ('C', '', '', 1, 4, 1)])
+        self.assertEqual(walk.summary('AAA', rows), 'AAA: 3 regole su 4 passi: 1 –◧◧■, 1 –■·■, 1 –··■\n  ' + walk.LEGEND)
         with open(os.path.join(self.folder, 'walk.csv'), encoding='utf-8') as f:
-            self.assertEqual(f.readline().strip(), 'alpha_id,found,steps,streak,2024-02-01,2024-03-01')
+            self.assertEqual(f.readline().strip(), 'alpha_id,found,steps,streak,2024-01-01,2024-02-01,2024-03-01')
 
     def test_un_passo_senza_regole_conta(self):
         self.step(self.folder, {'A': ('x > 1', days(1))})
@@ -58,6 +58,18 @@ class Track(unittest.TestCase):
         self.step(self.folder, {'A': ('x > 1', days(1, 2, 60, 61, 62))})
         self.step(walk.step_dir(self.folder, '2024-02-01'), {'1': ('k > 1', days(1, 2, 90, 91))})
         self.assertEqual(walk.track(self.folder, ['2024-02-01'])[0]['2024-02-01'], 'simile')
+
+
+    def test_un_passo_saltato_non_interrompe_la_fila(self):
+        same = {'1': ('x > 2', days(1))}
+        self.step(self.folder, {'A': ('x > 1', days(1))})
+        self.step(walk.step_dir(self.folder, '2024-01-01'), same)
+        self.step(walk.step_dir(self.folder, '2024-02-01'), same)
+        walk.skip(walk.step_dir(self.folder, '2024-02-01'), 'solo 3 barre\nprima')         # stesso id, ora non riesce
+        row = walk.track(self.folder, ['2024-01-01', '2024-02-01'])[0]
+        self.assertEqual((walk.symbols(row), row['found'], row['streak']), ('■–■', 2, 2))
+        self.assertEqual(walk.skipped_reason(self.folder, '2024-02-01'), 'solo 3 barre prima')
+        self.assertEqual(walk.symbols({'alpha_id': 'A', 'found': 2, '2025-01-01': None}), '·■')      # dal file letto dal report
 
 
 class Command(unittest.TestCase):
@@ -72,6 +84,17 @@ class Command(unittest.TestCase):
     def test_un_processo_per_passo(self):
         self.assertEqual(self.calls('--walk-steps', '3', '--walk-months', '3'), (['2025-07-01', '2025-10-01', 'ultimo'], 1))
         self.assertEqual(self.calls(), (['ultimo'], 0))
+
+    def test_il_motivo_di_un_passo_non_riuscito_resta_scritto(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()):
+            code = mine_rules.main(['--worker', '--symbol', 'AAA', '--csv', 'manca.csv', '--run-id', 'r', '--rules-dir', folder,
+                                    '--reports-dir', folder, '--walk-cut', '2025-01-01'])
+            self.assertEqual(code, 1)
+            self.assertIn('manca.csv', walk.skipped_reason(os.path.join(folder, 'r', 'AAA'), '2025-01-01'))
+            with mock.patch.object(mine_rules.subprocess, 'run', side_effect=[mock.Mock(returncode=c) for c in (-9, 1)]):
+                mine_rules.main(['--symbol', 'BBB', '--run-id', 'r', '--rules-dir', folder, '--reports-dir', folder,
+                                 '--walk-steps', '2'])
+            self.assertIn('memoria', walk.skipped_reason(os.path.join(folder, 'r', 'BBB'), '2025-07-01'))
 
 
 if __name__ == '__main__':
