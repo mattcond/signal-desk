@@ -58,7 +58,8 @@ ma non attivare. `--min-tpm` dice quante volte al mese deve scattare una regola,
 `--dispersion-margin` quanto le attivazioni possono addensarsi in pochi mesi.
 
 Con `--walk-steps 4` l'estrazione viene rifatta anticipando l'holdout di sei mesi alla volta (`--walk-months`), e il report
-mostra in quanti passi ogni regola veniva già estratta (`scripts.report <run> --sort steps`). Una regola che torna a ogni passo
+mostra con un simbolo per passo dove ogni regola veniva già estratta (`scripts.report <run> --sort steps`): `–·◧■` è un passo
+saltato, uno in cui non c'era, uno con una regola simile, e l'ultimo. Una regola che torna a ogni passo
 è stabile, non per questo guadagnerà. Il tempo cresce con i passi; quelli con meno di `min_train_bars` candele vengono saltati.
 
 Per provare una configurazione e poter tornare indietro:
@@ -96,6 +97,8 @@ Gli stessi dati sono nei file:
 - `reports/<run>/<simbolo>/limits.csv`: lo stesso replay con al massimo 1, 2, 3 e infinite operazioni insieme. Serve a
   scegliere `MAX_PER_SYMBOL` in `.env`; `tot` e `dd` sono in multipli dell'importo di una operazione, `max_open` è
   quante ne servono insieme.
+- `rules/<run>/mining.yaml`: la configurazione con cui è stata eseguita. Per ripeterla: `mine_rules --config` con quel file.
+  Riusando lo stesso `run_id` con una configurazione diversa la nuova diventa `mining_2.yaml`.
 - `rules/<run>/<simbolo>/`: il catalogo dell'estrazione. Contiene solo le regole positive e con almeno 10 operazioni
   nell'holdout (`--min-holdout-trades`; `--no-holdout-filter` per averle tutte): le altre restano in `rules.csv`, con
   `exported` falso. È un veto, non una garanzia.

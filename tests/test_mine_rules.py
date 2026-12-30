@@ -166,9 +166,9 @@ class Source(unittest.TestCase):
 class KilledWorker(unittest.TestCase):
     def test_il_motivo_si_vede_e_si_prosegue(self):
         codes = [mock.Mock(returncode=c) for c in (-9, 0)]
-        with mock.patch.object(mr.subprocess, 'run', side_effect=codes) as run, \
-                mock.patch('sys.stderr', new_callable=io.StringIO) as err:
-            self.assertEqual(mr.main(['--csv', 'x.csv', '--symbol', 'AAA', '--symbol', 'BBB']), 1)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(mr.subprocess, 'run', side_effect=codes) as run, \
+                mock.patch('sys.stderr', new_callable=io.StringIO) as err, mock.patch('sys.stdout', new_callable=io.StringIO):
+            self.assertEqual(mr.main(['--csv', 'x.csv', '--symbol', 'AAA', '--symbol', 'BBB', '--rules-dir', folder]), 1)
         self.assertEqual(run.call_count, 2)
         self.assertIn('AAA: interrotto dal sistema (SIGKILL), quasi sempre per memoria esaurita', err.getvalue())
         self.assertIn('Falliti: AAA\n', err.getvalue())

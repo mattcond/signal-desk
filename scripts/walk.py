@@ -7,17 +7,24 @@ non finiscono nel catalogo. walk.csv, accanto a rules.csv, dice per ogni regola 
 
     uguale   una regola promossa con le stesse condizioni, anche con soglie diverse
     simile   una regola promossa che scatta in almeno SIMILAR dei suoi stessi giorni, contati prima dell'holdout di quel passo
+    saltato  quel passo non è riuscito (poca storia, configurazione troppo stringente): il motivo è in skipped.txt
 
 Che una regola torni a ogni passo dice che è stabile, non che guadagnerà.
 """
 
 import csv
+import itertools
 import json
 import os
 import re
+from collections import Counter
 
 SIMILAR = 0.8
 WALK_FILE = 'walk.csv'
+SKIPPED_FILE = 'skipped.txt'
+SYMBOLS = {'uguale': '■', 'simile': '◧', '': '·', 'saltato': '–'}
+LEGEND = "passi, dal più vecchio: ■ uguale  ◧ simile  · non c'era  – saltato"
+DATE = re.compile(r'^\d{4}-\d\d-\d\d$')
 CONDITION = re.compile(r'^(.*?) (>|<|crosses_above|crosses_below) -?[\d.e+-]+$')
 
 
@@ -56,17 +63,49 @@ def read_step(folder):
     return rules, signals
 
 
+def skip(folder, reason):
+    """Segna che il passo in `folder` non è riuscito e perché. Toglie i segnali di un'esecuzione precedente con lo stesso id."""
+    os.makedirs(folder, exist_ok=True)
+    if os.path.exists(os.path.join(folder, 'signals.json')):
+        os.remove(os.path.join(folder, 'signals.json'))
+    with open(os.path.join(folder, SKIPPED_FILE), 'w', encoding='utf-8') as f:
+        f.write(' '.join(str(reason).split()) + '\n')
+
+
+def skipped_reason(report_dir, cut):
+    path = os.path.join(step_dir(report_dir, cut), SKIPPED_FILE)
+    if not os.path.exists(path):
+        return 'motivo non registrato'
+    with open(path, encoding='utf-8') as f:
+        return f.read().strip()
+
+
+def outcomes(row):
+    """{data: esito} di una riga di walk.csv, dal passo più vecchio. I file più vecchi non hanno le colonne dei passi saltati."""
+    return {k: v or '' for k, v in sorted(row.items()) if DATE.match(k)}
+
+
+def symbols(row):
+    """Un simbolo per passo, dal più vecchio; l'ultimo è l'estrazione da cui si parte: '–·◧■'."""
+    return ''.join(SYMBOLS[v] for v in outcomes(row).values()) + SYMBOLS['uguale']
+
+
 def track(report_dir, earlier):
     """
     Confronta l'ultimo passo, in `report_dir`, con quelli delle date `earlier` e scrive walk.csv. Restituisce le righe: una
-    per regola, con in quanti passi c'era, da quanti di fila arriva fino all'ultimo, e per ogni data uguale, simile o niente.
+    per regola, con in quanti passi c'era, da quanti di fila arriva fino all'ultimo, e per ogni data uguale, simile, niente o
+    saltato. Un passo saltato non aggiunge e non interrompe la fila.
     """
     rules, signals = read_step(report_dir)
-    steps = {cut: step for cut in earlier if (step := read_step(step_dir(report_dir, cut))) is not None}
+    steps = {cut: read_step(step_dir(report_dir, cut)) for cut in earlier}
     rows = []
     for rule in rules:
         mine, days, found = conditions(rule['expression']), signals[rule['alpha_id']], {}
-        for cut, (others, theirs) in steps.items():
+        for cut, step in steps.items():
+            if step is None:
+                found[cut] = 'saltato'
+                continue
+            others, theirs = step
             before = {d for d in days if d < cut}
             if any(conditions(o['expression']) == mine for o in others):
                 found[cut] = 'uguale'
@@ -74,13 +113,9 @@ def track(report_dir, earlier):
                 found[cut] = 'simile'
             else:
                 found[cut] = ''
-        streak = 1
-        for cut in sorted(found, reverse=True):
-            if not found[cut]:
-                break
-            streak += 1
-        rows.append({'alpha_id': rule['alpha_id'], 'found': 1 + sum(map(bool, found.values())), 'steps': 1 + len(found),
-                     'streak': streak, **found})
+        compared = [v for _, v in sorted(found.items(), reverse=True) if v != 'saltato']
+        rows.append({'alpha_id': rule['alpha_id'], 'found': 1 + sum(map(bool, compared)), 'steps': 1 + len(found),
+                     'streak': 1 + len(list(itertools.takewhile(bool, compared))), **found})
     with open(os.path.join(report_dir, WALK_FILE), 'w', encoding='utf-8', newline='') as f:
         writer = csv.DictWriter(f, ['alpha_id', 'found', 'steps', 'streak', *steps])
         writer.writeheader()
@@ -91,6 +126,6 @@ def track(report_dir, earlier):
 def summary(symbol, rows):
     if not rows:
         return f'{symbol}: nessuna regola da seguire nei passi precedenti'
-    steps = rows[0]['steps']
-    counts = ', '.join(f"{sum(r['found'] == n for r in rows)} in {n}" for n in range(steps, 0, -1))
-    return f'{symbol}: {len(rows)} regole su {steps} passi: {counts}'
+    counts = Counter((-r['found'], -r['streak'], symbols(r)) for r in rows)
+    return f"{symbol}: {len(rows)} regole su {rows[0]['steps']} passi: " \
+           + ', '.join(f'{n} {marks}' for (_, _, marks), n in sorted(counts.items())) + f'\n  {LEGEND}'
