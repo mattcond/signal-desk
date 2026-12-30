@@ -25,7 +25,7 @@ docker compose up -d --build
 docker compose exec signal_desk python -m scripts.mine_rules --dry-run    # controlla database e candele
 ```
 
-**3. n8n.** Importare `n8n/giro_quotidiano.json`, poi:
+**3. n8n.** Importare `n8n/giro_quotidiano.json` (alle 8:05) e `n8n/chiusura_serale.json` (alle 22), poi in ciascuno:
 - nel nodo *Configurazione* scrivere `chat_id` e l'indirizzo del servizio (nome del container e porta 8000);
 - nei nodi Telegram scegliere le credenziali del bot;
 - attivare il flusso.
@@ -140,7 +140,8 @@ confrontata da sola e tutte insieme. Sotto il confronto c'è il dettaglio del po
 I `.pkl` eseguono codice quando vengono letti: usare solo regole estratte da te.
 
 **Ogni giorno: nulla da lanciare.** Il messaggio arriva alle 8:05, anche quando non ci sono segnali. Se non arriva,
-qualcosa è fermo. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i
+qualcosa è fermo. Alle 22 ne arriva un altro con le operazioni che scadono quel giorno, da chiudere subito; se non rispondi,
+la mattina dopo viene ripetuto. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i
 segnali.
 
 ## Sviluppo

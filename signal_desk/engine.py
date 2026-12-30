@@ -1,5 +1,5 @@
 """
-Le decisioni del giro quotidiano (`evaluate`) e dei tasti (`act`).
+Le decisioni del giro quotidiano (`evaluate`), di quello serale (`closing`) e dei tasti (`act`).
 
 `store` è la tabella delle operazioni, `source` legge le candele: nei test si sostituiscono con versioni in memoria.
 """
@@ -22,7 +22,10 @@ class Source:
 
 
 def expiry(fill_time, target_h):
-    """Primo giro dopo la chiusura della candela 1d in cui il backtest uscirebbe."""
+    """
+    Primo giro del mattino dopo la chiusura della candela 1d in cui il backtest uscirebbe. L'avviso di chiudere arriva la
+    sera prima, con quella candela quasi finita (`closing`); la mattina si ripete se nessuno ha risposto.
+    """
     return run_time_ms(day_start(fill_time) + DAY_MS * (target_h + 1))
 
 
@@ -165,6 +168,25 @@ def evaluate(store, source, catalog, now):
     if local(now).weekday() == 0:
         out.append(messages.weekly(store.closed_since(now - 7 * DAY_MS)))
     return out
+
+
+def closing(store, source, now):
+    """Il giro serale: le operazioni aperte che scadono con la candela 1d di oggi, da chiudere adesso."""
+    endings, notes = [], []
+    for p in store.active():
+        if not due(now + DAY_MS, p['expires_at']):
+            continue
+        if p['state'] == 'APERTA':
+            try:
+                touched = first_touch(source, p, 'high', p['target_price']) is not None
+            except Exception as e:                   # l'avviso di chiudere arriva comunque
+                log.exception('operazione %s', p['id'])
+                touched = False
+                notes.append(f"{messages.title(p)}: non riesco a controllare il limite di vendita ({type(e).__name__})")
+            endings.append(messages.expired(p, touched))
+        elif p['state'] == 'PROPOSTA':
+            notes.append(f"{messages.title(p)} scade stasera, ma non mi hai detto se l'hai comprata")
+    return [messages.evening(now, len(endings), notes), *endings]
 
 
 # --- tasti --------------------------------------------------------------------------------------------------------

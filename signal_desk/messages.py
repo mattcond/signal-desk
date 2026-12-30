@@ -1,6 +1,6 @@
 """Testi e tasti dei messaggi Telegram (HTML). Il tasto porta `<id>:<azione>`, al massimo due tasti per messaggio."""
 
-from signal_desk.clock import local
+from signal_desk.clock import DAY_MS, EVENING_HOUR, day_start, local, run_time_ms
 
 
 OVER_LIMIT = 'Limite di ordini superato'
@@ -16,6 +16,11 @@ def price(value):
 
 def when(ms):
     return local(ms).strftime('%d/%m ore %H:%M')
+
+
+def closes(p):
+    """Quando arriva l'avviso di chiudere: la sera dell'ultima candela, prima di `expires_at`."""
+    return when(run_time_ms(day_start(p['expires_at']) - DAY_MS, EVENING_HOUR))
 
 
 def message(text, position_id=None, *buttons):
@@ -39,7 +44,7 @@ def proposal(p, reminder=False, over_limit=None):
         done = '✅ Limite inserito'
     follow = 'Poi' if p['entry_mode'] == 'market' else 'Quando è eseguito,'
     return message(f"{head}\n{entry}\n{follow} metti il limite di vendita a {price(p['target_price'])}\n"
-                   f"Scadenza: {when(p['expires_at'])}", p['id'], (done, 'comprato'), ('❌ Scarto', 'scarto'))
+                   f"Scadenza: {closes(p)}", p['id'], (done, 'comprato'), ('❌ Scarto', 'scarto'))
 
 
 def entry_filled(p, ending):
@@ -74,7 +79,7 @@ def expired(p, touched):
 
 
 def open_position(p):
-    return message(f"📌 {title(p)}\nLimite di vendita {price(p['target_price'])}, scade il {when(p['expires_at'])}",
+    return message(f"📌 {title(p)}\nLimite di vendita {price(p['target_price'])}, scade il {closes(p)}",
                    p['id'], (f"Ho chiuso #{p['id']}", 'chiusa'))
 
 
@@ -83,6 +88,12 @@ def header(now, proposals, open_count, notes):
         else f'{proposals} nuovi segnali'
     lines = [f"📋 <b>{local(now).strftime('%d/%m')}</b> · {signals} · operazioni in corso: {open_count}"]
     return message('\n'.join(lines + [f"⚠️ {n}" for n in notes]))
+
+
+def evening(now, count, notes):
+    closing = 'nessuna operazione da chiudere' if not count else "un'operazione da chiudere" if count == 1 \
+        else f'{count} operazioni da chiudere'
+    return message('\n'.join([f"🌙 <b>{local(now).strftime('%d/%m')}</b> · Stasera {closing}"] + [f"⚠️ {n}" for n in notes]))
 
 
 def net(p):
@@ -115,4 +126,4 @@ def outcome(p):
     """Il testo che sostituisce il messaggio dopo il tocco."""
     result = 'prezzo non disponibile' if net(p) is None else f"{net(p):+.2%} (teorico, fee incluse)"
     return message(OUTCOME[p['state']].format(t=title(p), target=price(p['target_price']),
-                                              expires=when(p['expires_at']), net=result))
+                                              expires=closes(p), net=result))

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 RUN_HOUR = 8
+EVENING_HOUR = 22        # giro serale: le operazioni che scadono con la candela di oggi
 TIMEZONE = 'Europe/Rome'
 
 

@@ -25,6 +25,11 @@ Principio: **keep simple BUT smart** (vedi `CLAUDE.md`).
 3. Poi i nuovi segnali, calcolati sulla candela 1d chiusa alle 00:00 UTC.
 4. n8n manda i messaggi su Telegram, **anche quando non c'è nulla da fare**: il silenzio vuol dire guasto.
 
+### Ogni sera alle 22 (Europe/Rome)
+n8n chiama `/closing`: le operazioni aperte che scadono con la candela 1d di oggi, da chiudere subito invece che alle 8 del
+giorno dopo. Se l'utente non risponde, il giro del mattino ripete l'avviso. Il messaggio arriva anche quando non c'è nulla da
+chiudere. Replay e analisi del portafoglio simulano ancora l'uscita alle 8.
+
 ### I messaggi (valori di fantasia)
 
 Un messaggio per ogni decisione. I tasti portano il numero dell'operazione, quindi ingresso e uscita si abbinano da
@@ -66,7 +71,7 @@ flowchart LR
     C[(candele 1d e 1h)] --> SD
     S[(simboli)] --> SD
     R[strategie attive<br/>strategies/] --> SD
-    N8N[n8n] -->|"ogni mattina /evaluate"| SD[signal_desk]
+    N8N[n8n] -->|"mattina /evaluate, sera /closing"| SD[signal_desk]
     SD <--> P[(positions)]
     N8N -->|messaggi| TG[Telegram]
     SD -->|legge i tocchi| TG
@@ -105,12 +110,13 @@ cambiare le strategie non tocca quelle aperte.
 |---|---|
 | `GET /health` | servizio vivo |
 | `POST /evaluate` | valuta operazioni aperte e nuovi segnali, restituisce i messaggi con i tasti |
+| `POST /closing` | operazioni aperte da chiudere stasera |
 
 Il servizio non è esposto su internet: lo chiama solo n8n, sulla rete Docker.
 
 ### n8n
-Un flusso pronto da importare in `n8n/`: a orario chiama `/evaluate` e invia i messaggi. Se la chiamata fallisce, manda
-un messaggio di errore.
+Due flussi pronti da importare in `n8n/`, mattina e sera: a orario chiamano il servizio e inviano i messaggi. Se la chiamata
+fallisce, mandano un messaggio di errore.
 
 ### Tasti
 Il container `signal_desk_bot` chiede a Telegram i nuovi tocchi, li registra e aggiorna il messaggio. Accetta solo la chat
