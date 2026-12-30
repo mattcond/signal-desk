@@ -31,6 +31,7 @@ Con tutti i parametri, indicatori compresi, in un file (in alternativa alle opzi
 
     cp config/mining.example.yaml config/mining.yaml
     python -m scripts.mine_rules --config config/mining.yaml --list-kpi     # i nomi dei KPI, da usare nei lag
+    python -m scripts.mine_rules --config config/mining.yaml --suggest-config   # quali soglie provare, senza estrarre
     python -m scripts.mine_rules --config config/mining.yaml
     python -m scripts.mine_rules --backup-config                            # copia in config/backup/mining_<data-ora>.yaml
     python -m scripts.mine_rules --restore-config 20260101-090000           # la rimette in config/mining.yaml
@@ -75,7 +76,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts import mining_config, replay, walk
+from scripts import mining_config, replay, suggest, walk
 from signal_desk.clock import DAY_MS, HOUR_MS, local
 from signal_desk.data import (build_kpi, candle_symbols, lag_columns, list_symbols, normalize, read_candles, signal_of,
                               table_name)
@@ -264,21 +265,28 @@ def density(args):
     return out
 
 
-def run_forge(train, symbol, args):
-    from forgedge import forge, forge_preset
-    from forgedge.composition import GradePairingConfig
+def forge_configs(symbol, args):
+    """Le configurazioni dei tre moduli di forge(), come le usa l'estrazione."""
+    from forgedge import forge_preset
 
     overrides = {**density(args), **args.forge}
-    timeframe = forge_timeframe(args.timeframe)
-    disc, alpha, rule = forge_preset(args.preset, timeframe=timeframe, asset=symbol, **overrides)
+    disc, alpha, rule = forge_preset(args.preset, timeframe=forge_timeframe(args.timeframe), asset=symbol, **overrides)
     alpha = dataclasses.replace(alpha, fee_per_side=args.fee)      # vale anche per il backtest
     rule = dataclasses.replace(rule, base_params=dataclasses.replace(rule.base_params, target_hit_col='high'))
     if args.tpm_mode == 'ranged' and 'rd_min_tpm' not in overrides:
         # il preset chiederebbe al backtest più trade del centro della banda: si usa il suo bordo basso
         floor = max(overrides['min_tpm'] - args.tpm_tolerance, 0.5)
         rule = dataclasses.replace(rule, criteria=dataclasses.replace(rule.criteria, min_tpm=floor))
+    return disc, alpha, rule
+
+
+def run_forge(train, symbol, args):
+    from forgedge import forge
+    from forgedge.composition import GradePairingConfig
+
+    disc, alpha, rule = forge_configs(symbol, args)
     grades = None if args.grades.lower() == 'all' else tuple(g.strip().upper() for g in args.grades.split(','))
-    return forge(train, ticker=symbol, asset=symbol, timeframe=timeframe, event_discovery_config=disc,
+    return forge(train, ticker=symbol, asset=symbol, timeframe=forge_timeframe(args.timeframe), event_discovery_config=disc,
                  alpha_config=alpha, rule_discovery_config=rule, rule_discovery_grades=grades,
                  grade_pairing_config=GradePairingConfig(max_components=args.max_components, **args.composition),
                  n_jobs=args.n_jobs, progress=True, run_registry=False)
@@ -505,6 +513,9 @@ def build_parser():
     p.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--list-kpi', action='store_true',
                    help="stampa solo i nomi dei KPI che verrebbero costruiti, da usare in kpi.lags; non legge le candele")
+    p.add_argument('--suggest-config', action='store_true',
+                   help="non estrae: conta gli eventi e propone min_tpm, dispersion_margin, walk_steps e walk_months per questi "
+                        "simboli e questo timeframe")
     copies = p.add_mutually_exclusive_group()
     copies.add_argument('--backup-config', action='store_true',
                         help="copia il file di configurazione (--config, o config/mining.yaml) in config/backup/")
@@ -573,6 +584,38 @@ def copy_config(args):
     return 0
 
 
+def candle_reader(symbol, args):
+    return (lambda tf: read_candles_csv(args.csv, symbol, tf)) if args.csv else (lambda tf: read_candles(symbol, tf))
+
+
+def suggest_config(symbols, args, cut):
+    """--suggest-config: statistiche per simbolo e una proposta comune. 1 se nessun simbolo è utilizzabile."""
+    warnings.filterwarnings('ignore')
+    bars = args.min_train_bars * bars_per_day(args.timeframe)
+    trains, found, picks = {}, [], []
+    for symbol in symbols:
+        try:
+            candles, _ = read_bars(candle_reader(symbol, args), args.timeframe)
+            info = check_candles(candles, args.timeframe, cut, bars, args.min_holdout_bars * bars_per_day(args.timeframe),
+                                 None if args.allow_gaps else MAX_GAP_FRACTION)
+            kpi = build_kpi(candles, args.kpi)
+            train = kpi[kpi['open_dt'] < cut].reset_index(drop=True)
+            text, events, pick = suggest.symbol_report(symbol, args, train, info, forge_configs)
+        except Exception as e:
+            print(f"{symbol}: errore: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        print(text + '\n', flush=True)
+        trains[symbol] = train
+        found.append(events)
+        picks.append(pick)
+    if not trains:
+        return 1
+    rate, margin = suggest.advice(args, found, picks)
+    text, steps, months = suggest.walk_text(args, trains, rate, margin, forge_configs, forge_timeframe(args.timeframe), bars)
+    print(text + '\n\n' + suggest.advice_text(args, rate, margin, steps, months))
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
@@ -585,7 +628,8 @@ def main(argv=None):
     try:
         cut = parse_utc(args.holdout_start)
         check_timeframe(args.timeframe)
-        density(args)
+        if not args.suggest_config:
+            density(args)
         choose_source(args)
         symbols = args.symbol or all_symbols(args)
     except Exception as e:                           # parametri, file o database
@@ -594,6 +638,8 @@ def main(argv=None):
     if not symbols:
         print("Errore: nessun simbolo da analizzare", file=sys.stderr)
         return 1
+    if args.suggest_config:
+        return suggest_config(symbols, args, cut)
     run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
 
     # Un processo per simbolo: la memoria si libera a ogni giro e, se uno viene ucciso, lo si vede da qui.
@@ -624,9 +670,7 @@ def main(argv=None):
     code = 0
     for symbol in symbols:
         try:
-            read = (lambda tf: read_candles_csv(args.csv, symbol, tf)) if args.csv \
-                else (lambda tf: read_candles(symbol, tf))
-            daily, hours = read_bars(read, args.timeframe)
+            daily, hours = read_bars(candle_reader(symbol, args), args.timeframe)
             if args.dry_run:
                 max_gap = None if args.allow_gaps else MAX_GAP_FRACTION
                 per_day = bars_per_day(args.timeframe)

@@ -22,8 +22,9 @@ RUN_CONFIG = 'mining.yaml'                           # in <rules-dir>/<run-id>/
 BACKUP_DIR = 'backup'                                # accanto al file di configurazione
 BACKUP_NAME = re.compile(r'(?P<stem>.+)_(?P<when>\d{8}-\d{6})(?P<extension>\.ya?ml)')
 
-ALONE_WITH_CONFIG = {'config', 'dry_run', 'list_kpi', 'backup_config', 'restore_config'}
-INTERNAL = {'walk_cut', 'config', 'dry_run', 'list_kpi', 'backup_config', 'restore_config', 'worker', 'symbol', 'help'}
+ALONE_WITH_CONFIG = {'config', 'dry_run', 'list_kpi', 'suggest_config', 'backup_config', 'restore_config'}
+INTERNAL = {'walk_cut', 'config', 'dry_run', 'list_kpi', 'suggest_config', 'backup_config', 'restore_config', 'worker', 'symbol',
+            'help'}
 # soglie di forge_preset; frequenza e colonne hanno già le loro opzioni
 FORGE_KEYS = {'max_dispersion', 'dispersion_margin', 'min_episodes', 'event_counting', 'min_lift', 'min_cohens_d',
               'fdr_q', 'oos_max_p', 'horizon_grid', 'rd_min_tpm', 'min_profit_factor', 'min_win_rate',

@@ -49,8 +49,12 @@ docker compose exec signal_desk python -m scripts.mine_rules --config config/min
 ```
 
 Nel file ci sono anche gli indicatori della KPI Table e le soglie di forgedge, che da riga di comando non si possono
-cambiare. Con `--config` si possono aggiungere solo `--dry-run`, che controlla file e candele, e `--list-kpi`, che stampa i
+cambiare. Con `--config` si possono aggiungere solo `--suggest-config`, `--dry-run`, che controlla file e candele, e `--list-kpi`, che stampa i
 nomi dei KPI costruiti da quella configurazione, da usare in `kpi.lags`.
+
+Prima di cambiare timeframe, `--suggest-config` conta gli eventi che forgedge genera sul train e propone `min_tpm`,
+`dispersion_margin`, `walk_steps` e `walk_months`, senza estrarre nulla. Dice con quali soglie ci sono dati a sufficienza, non
+quali guadagnano.
 
 `--timeframe 4h` cerca le regole su candele più brevi, da 1h a 12h: se la tabella non le ha, si compongono dalle 1h. Periodi,
 durate e orizzonti diventano numeri di candele. Il servizio gira una volta al giorno, quindi queste regole si possono studiare
