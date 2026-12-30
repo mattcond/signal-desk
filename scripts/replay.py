@@ -7,7 +7,8 @@ Qui invece:
 * il messaggio arriva alle RUN_HOUR (Europe/Rome) e si compra a quel prezzo (ordine a mercato), oppure si mette il
   limite di acquisto da quel momento;
 * il limite di vendita è attivo subito dopo l'acquisto;
-* la scadenza si chiude al primo giro utile dopo la chiusura della candela 1d prevista dal backtest.
+* la scadenza si chiude il giorno dell'ultima candela 1d prevista dal backtest, `before` ore prima della mezzanotte di Roma
+  (predefinito: alle 22), oppure alle 8 del giorno dopo.
 
 Con un timeframe più breve (`step`) non c'è un giro a ora fissa: si compra appena chiude la candela del segnale e si chiude
 appena finisce quella della scadenza. È ciò che farebbe un automatismo, non una persona.
@@ -17,7 +18,7 @@ Solo long. Nessuna dipendenza da forgedge: sono funzioni pure su array.
 
 import numpy as np
 
-from signal_desk.clock import DAY_MS, HOUR_MS, RUN_HOUR, TIMEZONE, run_time_ms
+from signal_desk.clock import CLOSE_BEFORE, DAY_MS, HOUR_MS, RUN_HOUR, TIMEZONE, close_time_ms, run_time_ms
 
 TOLERANCE_MS = 6 * HOUR_MS   # oltre questo buco nelle 1h il segnale non si può rigiocare
 
@@ -39,7 +40,8 @@ class Hourly:
         return i
 
 
-def replay_signal(hourly, bar_open_ms, anchor_price, params, hour=RUN_HOUR, tz=TIMEZONE, step=DAY_MS):
+def replay_signal(hourly, bar_open_ms, anchor_price, params, hour=RUN_HOUR, tz=TIMEZONE, step=DAY_MS,
+                  before=CLOSE_BEFORE):
     """
     Rigioca il segnale della candela aperta a `bar_open_ms` e lunga `step` (1d se non indicato).
 
@@ -73,7 +75,10 @@ def replay_signal(hourly, bar_open_ms, anchor_price, params, hour=RUN_HOUR, tz=T
             first_tp = fill_i + 1              # dentro la stessa ora l'ordine degli eventi non si conosce
 
     fill_bar = int(hourly.t[fill_i]) // step * step
-    expiry = act(fill_bar + step * (params['target_h'] + 1))
+    expiry = close_time_ms(fill_bar + step * params['target_h'], before, tz) if step == DAY_MS \
+        else act(fill_bar + step * (params['target_h'] + 1))
+    if step == DAY_MS and price != hourly.open[i]:     # un limite eseguito più tardi si scopre solo la mattina dopo
+        expiry = max(expiry, act(fill_bar + step))
     exp_i = hourly.first_at_or_after(expiry)
     if exp_i is None:                          # non ancora scaduta: si scarta, anche se il target fosse già preso
         return None

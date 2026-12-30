@@ -1,5 +1,6 @@
 """Il servizio: giro quotidiano e tasti, con tabella e candele in memoria (prezzi piatti a 100)."""
 
+import json
 import os
 import unittest
 from datetime import datetime, timezone
@@ -70,6 +71,10 @@ class Base(unittest.TestCase):
     def evaluate(self, now=RUN):
         self.market.now = now
         return engine.evaluate(self.store, self.market, (self.rules, []), now)
+
+    def closing(self, now):
+        self.market.now = now
+        return engine.closing(self.store, self.market, now)
 
     def tap(self, data, now=RUN + HOUR):
         self.market.now = now
@@ -167,6 +172,42 @@ class MarketTrade(Base):
         self.tap('1:aperta', RUN + DAY)
         self.assertEqual(self.buttons(self.evaluate(RUN + 2 * DAY)[1]), ['1:chiusa'])
 
+    def test_la_sera_dell_ultima_candela_si_chiude(self):
+        self.evaluate()
+        self.assertIn('scade il 09/01 ore 22:00', self.tap('1:comprato', RUN)['text'])
+        for day, texts in ((0, 1), (1, 1), (2, 2)):                       # comprata il 7, durata 2: ultima candela il 9
+            out = self.closing(RUN + day * DAY + 14 * HOUR)
+            self.assertEqual(len(out), texts)
+        self.assertIn("un'operazione da chiudere", out[0]['text'])
+        self.assertEqual(self.buttons(out[1]), ['1:scadenza'])
+        self.assertEqual(self.buttons(self.evaluate(RUN + 3 * DAY)[1]), ['1:scadenza'])     # senza risposta si ripete
+        evening = RUN + 2 * DAY + 14 * HOUR
+        self.tap('1:scadenza', evening)
+        self.assertEqual((self.store.get(1)['state'], self.store.get(1)['exit_time']), ('CHIUSA_SCADENZA', evening))
+        self.assertIn('nessuna operazione da chiudere', self.closing(evening)[0]['text'])
+        self.assertEqual(len(self.evaluate(RUN + 3 * DAY)), 1)
+
+    def test_ora_di_chiusura_diversa(self):
+        self.evaluate()
+        for before, shown, texts in (('4', '09/01 ore 20:00', 2), ('0', '10/01 ore 00:00', 2), ('-8', '10/01 ore 08:00', 1)):
+            with mock.patch.dict(os.environ, {'CLOSE_BEFORE': before}):
+                self.assertIn(f'scade il {shown}', self.tap('1:comprato', RUN)['text'])
+                self.assertEqual(len(self.closing(RUN + 2 * DAY + 12 * HOUR)), texts)
+
+    def test_la_sera_con_limite_toccato_o_senza_risposta(self):
+        self.evaluate()
+        evening = RUN + 2 * DAY + 14 * HOUR
+        out = self.closing(evening)
+        self.assertEqual(len(out), 1)
+        self.assertIn("non mi hai detto se l'hai comprata", out[0]['text'])
+        self.tap('1:comprato', RUN)
+        self.market.changes[('1h', RUN + DAY)] = {'high': 110.0}
+        self.assertEqual(self.buttons(self.closing(evening)[1]), ['1:target', '1:scadenza'])
+        with mock.patch.object(self.market, 'candles', side_effect=OSError), self.assertLogs('signal_desk', 'ERROR'):
+            out = self.closing(evening)                                   # l'avviso arriva anche senza candele
+        self.assertIn('non riesco a controllare', out[0]['text'])
+        self.assertEqual(self.buttons(out[1]), ['1:scadenza'])
+
     def test_scadenza_al_prezzo_del_momento(self):
         self.evaluate()
         self.tap('1:comprato')
@@ -254,8 +295,8 @@ class SameAsReplay(Base):
         return row, res
 
     def test_mercato_a_scadenza(self):
-        row, res = self.compare({}, [('1:comprato', RUN), ('1:scadenza', RUN + 3 * DAY)])
-        self.assertEqual(row['expires_at'], res['end'])
+        row, res = self.compare({}, [('1:comprato', RUN), ('1:scadenza', RUN + 2 * DAY + 14 * HOUR)])
+        self.assertEqual(row['exit_time'], res['end'])
 
     def test_limite_e_target(self):
         self.market.changes = {('1h', RUN + 2 * HOUR): {'low': 97.0}, ('1h', RUN + 30 * HOUR): {'high': 120.0}}
@@ -279,6 +320,19 @@ class Http(Base):
         client = create_app(lambda: self.store, self.market, lambda: (self.rules, []), lambda: RUN).test_client()
         self.assertEqual(client.get('/health').status_code, 200)
         self.assertEqual(len(client.post('/evaluate').get_json()['messages'][1]['buttons']), 2)
+        self.assertIn('Stasera', client.post('/closing').get_json()['messages'][0]['text'])
+
+    def test_i_flussi_n8n_chiamano_indirizzi_che_esistono(self):
+        paths = {r.rule for r in create_app().url_map.iter_rules()}
+        for name, cron in (('giro_quotidiano', '5 8 * * *'), ('chiusura_serale', '0 22 * * *')):
+            with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'n8n', f'{name}.json'),
+                      encoding='utf-8') as f:
+                flow = json.load(f)
+            nodes = {n['name']: n['parameters'] for n in flow['nodes']}
+            self.assertIn(nodes['Valuta']['url'].split('}}')[-1], paths)
+            self.assertIn(cron, json.dumps(nodes))
+            self.assertEqual(flow['settings']['timezone'], 'Europe/Rome')
+            self.assertLessEqual(set(flow['connections']), set(nodes))
 
 
 class Bot(Base):

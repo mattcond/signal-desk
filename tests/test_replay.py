@@ -57,12 +57,19 @@ class ShorterBarsTest(unittest.TestCase):
 
 class MarketTest(unittest.TestCase):
     def test_compra_alle_8_del_giorno_dopo_e_chiude_alla_scadenza(self):
-        entry, expiry = D0 + DAY + 7 * HOUR, D0 + 4 * DAY + 7 * HOUR
-        res = replay.replay_signal(hourly({entry: {'open': 101.0, 'high': 101.0}, expiry: {'open': 102.0}}),
-                                   D0, 100.0, params())
-        self.assertEqual((res['run'], res['end'], res['entry'], res['exit']), (entry, expiry, 101.0, 102.0))
-        self.assertFalse(res['target_hit'])
-        self.assertAlmostEqual(res['net'], 102.0 / 101.0 - 1 - 0.002)
+        entry = D0 + DAY + 7 * HOUR
+        for before, expiry in ((2, D0 + 3 * DAY + 21 * HOUR), (5, D0 + 3 * DAY + 18 * HOUR), (0, D0 + 3 * DAY + 23 * HOUR),
+                               (-8, D0 + 4 * DAY + 7 * HOUR)):                 # -8: alle 8 del giorno dopo
+            res = replay.replay_signal(hourly({entry: {'open': 101.0, 'high': 101.0}, expiry: {'open': 102.0}}),
+                                       D0, 100.0, params(), before=before)
+            self.assertEqual((res['run'], res['end'], res['entry'], res['exit']), (entry, expiry, 101.0, 102.0))
+            self.assertFalse(res['target_hit'])
+            self.assertAlmostEqual(res['net'], 102.0 / 101.0 - 1 - 0.002)
+
+    def test_le_22_restano_le_22_con_l_ora_legale(self):
+        self.assertEqual(replay.close_time_ms(ms(2026, 7, 5), 2), ms(2026, 7, 5, 20))
+        self.assertEqual(replay.close_time_ms(ms(2026, 3, 29), 2), ms(2026, 3, 29, 20))
+        self.assertEqual(replay.close_time_ms(ms(2026, 3, 28), -8), replay.run_time_ms(ms(2026, 3, 29)))
 
     def test_il_limite_di_vendita_vale_dalla_stessa_candela(self):
         entry = D0 + DAY + 7 * HOUR
@@ -85,6 +92,11 @@ class LimitTest(unittest.TestCase):
                                    params(entry_mode='limit', buy_drop_pct=0.02))
         self.assertEqual(res['entry'], 98.0)
         self.assertFalse(res['target_hit'])
+
+    def test_un_limite_eseguito_si_scopre_la_mattina_dopo(self):
+        res = replay.replay_signal(hourly({D0 + DAY + 22 * HOUR: {'low': 98.0}}), D0, 100.0,
+                                   params(entry_mode='limit', buy_drop_pct=0.02, target_h=0))
+        self.assertEqual(res['end'], D0 + 2 * DAY + 7 * HOUR)
 
     def test_gia_sotto_il_limite_alle_8_si_esegue_al_prezzo_del_momento(self):
         entry = D0 + DAY + 7 * HOUR

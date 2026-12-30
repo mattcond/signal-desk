@@ -28,6 +28,7 @@ if __package__ in (None, ''):                          # lanciato come file
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts import walk
+from signal_desk.clock import NEXT_MORNING, close_text
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_TRADES = 5       # sotto, in un periodo, la solidità non si calcola
@@ -192,6 +193,7 @@ def summary_text(run_id, data, style):
              f"{run.get('holdout_start', '-')[:10]}",
              f"preset {p.get('preset', '-')} · {p.get('tpm_mode', '-')} {p.get('min_tpm', '-')}{band} · gradi "
              f"{p.get('grades', '-')} · fino a {p.get('max_components', 2)} condizioni · fee {p.get('fee', 0.002):.2%}",
+             *([f"scadenze chiuse {close_text(p.get('close_before', NEXT_MORNING))}"] if run.get('timeframe', '1d') == '1d' else []),
              '', style.bold(f"{'simbolo':<12}{'dal':<12}{'candidati':>10}{'regole':>8}{'catalogo':>10}{'attive':>8}"
                             f"{'train':>9}{'holdout':>9}{'positive':>10}")]
     for symbol, d in data.items():

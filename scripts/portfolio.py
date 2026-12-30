@@ -10,7 +10,8 @@ Il profilo del portafoglio di strategie: tutto ciò che c'è in strategies/, rig
 Le candele vengono dal database (--env-file .env con uv) o da --csv, come per l'estrazione.
 
 Come leggere i numeri: ogni operazione vale 100, quindi +50% è metà dell'importo di una operazione. La discesa si misura
-ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee comprese, target preso appena toccato.
+ogni mattina e comprende le operazioni ancora aperte. Acquisti alle 8, fee comprese, target preso appena toccato. Le operazioni
+che scadono si chiudono CLOSE_BEFORE ore prima della mezzanotte (--close-before per provarne altre).
 """
 
 import argparse
@@ -26,7 +27,7 @@ import pandas as pd
 
 from scripts import activate, simulation
 from scripts.report import Style, clip
-from signal_desk import catalog, engine
+from signal_desk import catalog, clock, engine
 from signal_desk.clock import DAY_MS, day_start, local, run_time_ms
 from signal_desk.data import read_candles
 
@@ -619,6 +620,9 @@ def build_parser():
     p.add_argument('--start', help="primo giorno, YYYY-MM-DD (predefinito: da quando ci sono candele per tutti i titoli)")
     p.add_argument('--end', help="ultimo giorno, YYYY-MM-DD")
     p.add_argument('--limit', type=int, help="operazioni per titolo (predefinito: MAX_PER_SYMBOL, o 1)")
+    p.add_argument('--close-before', type=int, metavar='ORE',
+                   help="ore prima della mezzanotte di Roma in cui si chiude un'operazione che scade: 2 = alle 22, -8 = alle 8 del "
+                        "giorno dopo (predefinito: CLOSE_BEFORE, o 2)")
     p.add_argument('--csv', help="candele da un CSV invece che dal database")
     p.add_argument('--candle-table', help="tabella delle candele (predefinita: CANDLE_TABLE in .env)")
     p.add_argument('--strategies-dir', default=catalog.STRATEGIES_DIR)
@@ -643,7 +647,9 @@ def to_ms(text):
 def run(args, style, width):
     if args.limit is not None:
         os.environ['MAX_PER_SYMBOL'] = str(args.limit)
-    limit = engine.max_per_symbol()
+    if args.close_before is not None:
+        os.environ['CLOSE_BEFORE'] = str(args.close_before)
+    limit, before = engine.max_per_symbol(), clock.close_before()
     active, notes = catalog.load(args.strategies_dir)
     active = sorted((s for group in active.values() for s in group), key=lambda s: s['name'])
     base = [s['name'] for s in active]
@@ -667,7 +673,7 @@ def run(args, style, width):
     first, last = (pd.Timestamp(t, unit='ms').strftime('%d/%m/%Y') for t in (portfolio.start, portfolio.end))
     lines = [style.bold(f'Portafoglio: {len(base)} strategie su '
                         f"{len({s['ticker'] for s in active})} titoli, dal {first} al {last}"),
-             f'fino a {limit} operazion{"e" if limit == 1 else "i"} per titolo · 100% = importo di una operazione',
+             f'fino a {limit} operazion{"e" if limit == 1 else "i"} per titolo · 100% = importo di una operazione · scadenze chiuse {clock.close_text(before)}',
              *(f'Attenzione. {n}' for n in notes), '']
     body = change_text(portfolio, base, added, args.without, style, width, args.extended) if added or args.without \
         else main_text(portfolio, base, style, width, args.extended)

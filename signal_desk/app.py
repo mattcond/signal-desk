@@ -24,4 +24,8 @@ def create_app(make_store=Store, source=engine.Source, load_catalog=catalog.load
     def evaluate():
         return jsonify(messages=engine.evaluate(make_store(), source, load_catalog(), clock()))
 
+    @app.post('/closing')
+    def closing():
+        return jsonify(messages=engine.closing(make_store(), source, clock()))
+
     return app

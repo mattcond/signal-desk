@@ -58,6 +58,8 @@ overlap_threshold: 0.7      # sopra questa sovrapposizione due regole sono dupli
 min_holdout_trades: 10      # operazioni minime nell'holdout per entrare nel catalogo
 no_holdout_filter: false    # true: catalogo anche per le regole che nell'holdout perdono
 run_hour: 8                 # ora di Roma in cui operi; deve coincidere con quella del flusso n8n
+close_before: 2             # ore prima della mezzanotte di Roma in cui chiudi un'operazione che scade: 2 = alle 22, -8 = alle 8
+                            # del giorno dopo. Lo stesso valore di CLOSE_BEFORE in .env
 
 # --- Risultati --------------------------------------------------------------------------------------------------
 run_id:                     # nome della cartella; vuoto: data e ora

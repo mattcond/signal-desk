@@ -80,6 +80,23 @@ class Simulation(Base):
         self.assertEqual([r['rule_id'] for r in p.operations(['A', 'B'])], ['B', 'B'])
         self.assertEqual([r['rule_id'] for r in p.operations(['A'])], ['A'])
 
+    def test_ora_di_chiusura(self):
+        evening = START + 4 * DAY + 21 * HOUR                    # le 22 di Roma dell'ultimo giorno
+        for before, end, net in (('2', evening, -0.03), ('4', evening - 2 * HOUR, 0.0), ('-8', run_at(4), -0.05)):
+            moves = {'AAA': {evening - HOUR: {'da qui': 97.0}, evening + HOUR: {'da qui': 95.0}}}
+            with mock.patch.dict(os.environ, {'CLOSE_BEFORE': before}):
+                row, = self.build([strategy('A', 2)], moves).operations(['A'])
+            self.assertEqual((row['state'], row['exit_time']), ('CHIUSA_SCADENZA', end))
+            self.assertAlmostEqual(portfolio.net(row), net)
+        with mock.patch.dict(os.environ, {'CLOSE_BEFORE': '20'}), self.assertRaisesRegex(ValueError, 'da 0 a 14'):
+            self.build([strategy('A', 2)]).operations(['A'])
+
+    def test_senza_candele_la_sera_si_chiude_la_mattina_dopo(self):
+        hours = frame(HOUR)
+        gap = hours[(hours['open_time'] < START + 4 * DAY + 15 * HOUR) | (hours['open_time'] >= START + 5 * DAY)]
+        p = portfolio.Portfolio([strategy('A', 2)], lambda s, tf: frame(DAY) if tf == '1d' else gap)
+        self.assertEqual([(r['exit_time'], r['exit_price']) for r in p.operations(['A'])], [(run_at(4), 100.0)])
+
     def test_candele_con_buchi_sono_un_errore(self):
         read = lambda symbol, tf: frame(DAY).drop(index=range(5, 15)) if tf == '1d' else frame(HOUR)
         with self.assertRaisesRegex(ValueError, 'mancano 10 candele 1d'):
@@ -218,12 +235,13 @@ class Trades(unittest.TestCase):
         rows = self.rebuild(strategy('A', 2), strategy('B', 2, 20, 58, walk_forward_expectancy=0.02))
         self.assertEqual(rows, [('A', 'sola', '2026-01-04', '2026-01-05', '0.1'),            # nel portafoglio passa B
                                 ('B', 'sola', '2026-01-04', '2026-01-05', '0.1'),
-                                ('B', 'sola', '2026-01-22', '2026-01-24', '0.0'),
+                                ('B', 'sola', '2026-01-22', '2026-01-23', '0.0'),
                                 ('B', 'sola', '2026-03-01', '', ''),                          # ancora aperta
                                 ('B', 'portafoglio', '2026-01-04', '2026-01-05', '0.1'),
-                                ('B', 'portafoglio', '2026-01-22', '2026-01-24', '0.0'),
+                                ('B', 'portafoglio', '2026-01-22', '2026-01-23', '0.0'),
                                 ('B', 'portafoglio', '2026-03-01', '', '')])
-        last = self.rebuild(strategy('B', 57))[0]                    # scade dove finiscono le candele: niente prezzo
+        with mock.patch.dict(os.environ, {'CLOSE_BEFORE': '-8'}):
+            last = self.rebuild(strategy('B', 57))[0]                    # scade dove finiscono le candele: niente prezzo
         self.assertEqual((last[2], last[4]), ('2026-02-28', ''))
 
     def test_segue_la_cartella(self):
@@ -356,7 +374,7 @@ class Text(Base):
     def test_candidate_con_lo_stesso_id(self):
         def names(*found):
             args = argparse.Namespace(strategies_dir='x', rules_dir='x', csv=None, candle_table=None, start=None, end=None,
-                                      limit=None, extended=False, add=['x'] * len(found), without=[])
+                                      limit=None, close_before=None, extended=False, add=['x'] * len(found), without=[])
             with mock.patch.object(portfolio.catalog, 'load', return_value=({}, [])), \
                     mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
                     mock.patch.object(portfolio, 'candidate', side_effect=found):
@@ -369,7 +387,7 @@ class Text(Base):
     def test_errori(self):
         def call(**over):
             args = {'strategies_dir': 'x', 'rules_dir': 'x', 'csv': None, 'candle_table': None, 'start': None, 'end': None,
-                    'limit': None, 'extended': False, 'add': [], 'without': [], **over}
+                    'limit': None, 'close_before': None, 'extended': False, 'add': [], 'without': [], **over}
             with mock.patch.object(portfolio.catalog, 'load', return_value=({'AAA': [strategy('A', 2)]}, [])), \
                     mock.patch.object(portfolio, 'reader', return_value=lambda s, tf: frame(DAY if tf == '1d' else HOUR)), \
                     mock.patch.object(portfolio, 'candidate', return_value=strategy('+N', 5, expression='A')):
