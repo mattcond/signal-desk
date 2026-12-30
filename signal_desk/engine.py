@@ -9,7 +9,7 @@ import os
 from collections import Counter
 
 from signal_desk import data, messages
-from signal_desk.clock import DAY_MS, HOUR_MS, day_start, local, run_time_ms
+from signal_desk.clock import DAY_MS, HOUR_MS, NEXT_MORNING, close_before, day_start, local, run_time_ms
 
 log = logging.getLogger('signal_desk')
 MAX_GAP_FRACTION = 0.01
@@ -173,7 +173,7 @@ def evaluate(store, source, catalog, now):
 def closing(store, source, now):
     """Il giro serale: le operazioni aperte che scadono con la candela 1d di oggi, da chiudere adesso."""
     endings, notes = [], []
-    for p in store.active():
+    for p in store.active() if close_before() != NEXT_MORNING else ():
         if not due(now + DAY_MS, p['expires_at']):
             continue
         if p['state'] == 'APERTA':

@@ -1,6 +1,6 @@
 """Testi e tasti dei messaggi Telegram (HTML). Il tasto porta `<id>:<azione>`, al massimo due tasti per messaggio."""
 
-from signal_desk.clock import DAY_MS, EVENING_HOUR, day_start, local, run_time_ms
+from signal_desk.clock import DAY_MS, close_before, close_time_ms, day_start, local
 
 
 OVER_LIMIT = 'Limite di ordini superato'
@@ -19,8 +19,8 @@ def when(ms):
 
 
 def closes(p):
-    """Quando arriva l'avviso di chiudere: la sera dell'ultima candela, prima di `expires_at`."""
-    return when(run_time_ms(day_start(p['expires_at']) - DAY_MS, EVENING_HOUR))
+    """Quando va chiusa: CLOSE_BEFORE ore prima della mezzanotte che precede `expires_at`."""
+    return when(close_time_ms(day_start(p['expires_at']) - DAY_MS, close_before()))
 
 
 def message(text, position_id=None, *buttons):

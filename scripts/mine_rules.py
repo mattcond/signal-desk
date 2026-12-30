@@ -77,7 +77,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from scripts import mining_config, replay, suggest, walk
-from signal_desk.clock import DAY_MS, HOUR_MS, local
+from signal_desk.clock import CLOSE_BEFORE, DAY_MS, HOUR_MS, NEXT_MORNING, check_close_before, local
 from signal_desk.data import (build_kpi, candle_symbols, lag_columns, list_symbols, normalize, read_candles, signal_of,
                               table_name)
 
@@ -339,7 +339,8 @@ def compare_rule(row, kpi, hourly, cut, args):
 
     replayed = []                               # (indice della barra, esito), solo dove le 1h bastano
     for i in signal.nonzero()[0]:
-        res = replay.replay_signal(hourly, int(open_time[i]), anchor[i], p, hour=args.run_hour, step=timeframe_ms(args.timeframe))
+        res = replay.replay_signal(hourly, int(open_time[i]), anchor[i], p, hour=args.run_hour, step=timeframe_ms(args.timeframe),
+                                   before=args.close_before)
         if res is not None:
             replayed.append((int(i), res))
 
@@ -439,7 +440,7 @@ def mine_symbol(symbol, args, daily, hours, run_id):
     pd.DataFrame(operations).to_csv(os.path.join(report_dir, 'trades.csv'), index=False)
 
     meta = {'symbol': symbol, 'timeframe': args.timeframe, 'holdout_start': str(cut), 'data_first': info['first'],
-            'data_last': info['last'], 'run_hour': args.run_hour, 'timezone': replay.TIMEZONE,
+            'data_last': info['last'], 'run_hour': args.run_hour, 'close_before': args.close_before, 'timezone': replay.TIMEZONE,
             'created_at': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'),
             'forgedge': forgedge.__version__}
     if not args.walk_cut:
@@ -502,6 +503,9 @@ def build_parser():
                    help="mette nel catalogo anche le regole che nell'holdout perdono o operano poco")
     p.add_argument('--overlap-threshold', type=float, default=OVERLAP_THRESHOLD)
     p.add_argument('--run-hour', type=int, default=replay.RUN_HOUR, help="ora di Roma in cui operi")
+    p.add_argument('--close-before', type=int, default=CLOSE_BEFORE,
+                   help="ore prima della mezzanotte di Roma in cui chiudi un'operazione che scade: 2 = alle 22; -8 = alle 8 del giorno "
+                        "dopo. Solo con 1d; usa lo stesso valore di CLOSE_BEFORE in .env")
     p.add_argument('--min-train-bars', type=int, default=MIN_TRAIN_BARS, help="giorni di storia minimi prima dell'holdout")
     p.add_argument('--min-holdout-bars', type=int, default=MIN_HOLDOUT_BARS, help="e dopo")
     p.add_argument('--allow-gaps', action='store_true', help="va avanti anche se mancano più dell'1%% di candele")
@@ -628,6 +632,8 @@ def main(argv=None):
     try:
         cut = parse_utc(args.holdout_start)
         check_timeframe(args.timeframe)
+        if check_close_before(args.close_before) != NEXT_MORNING and 24 - args.close_before <= args.run_hour:
+            raise ValueError(f"close_before {args.close_before}: si chiuderebbe prima di comprare, alle {args.run_hour}")
         if not args.suggest_config:
             density(args)
         choose_source(args)

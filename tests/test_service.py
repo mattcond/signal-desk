@@ -187,6 +187,13 @@ class MarketTrade(Base):
         self.assertIn('nessuna operazione da chiudere', self.closing(evening)[0]['text'])
         self.assertEqual(len(self.evaluate(RUN + 3 * DAY)), 1)
 
+    def test_ora_di_chiusura_diversa(self):
+        self.evaluate()
+        for before, shown, texts in (('4', '09/01 ore 20:00', 2), ('0', '10/01 ore 00:00', 2), ('-8', '10/01 ore 08:00', 1)):
+            with mock.patch.dict(os.environ, {'CLOSE_BEFORE': before}):
+                self.assertIn(f'scade il {shown}', self.tap('1:comprato', RUN)['text'])
+                self.assertEqual(len(self.closing(RUN + 2 * DAY + 12 * HOUR)), texts)
+
     def test_la_sera_con_limite_toccato_o_senza_risposta(self):
         self.evaluate()
         evening = RUN + 2 * DAY + 14 * HOUR
@@ -288,8 +295,8 @@ class SameAsReplay(Base):
         return row, res
 
     def test_mercato_a_scadenza(self):
-        row, res = self.compare({}, [('1:comprato', RUN), ('1:scadenza', RUN + 3 * DAY)])
-        self.assertEqual(row['expires_at'], res['end'])
+        row, res = self.compare({}, [('1:comprato', RUN), ('1:scadenza', RUN + 2 * DAY + 14 * HOUR)])
+        self.assertEqual(row['exit_time'], res['end'])
 
     def test_limite_e_target(self):
         self.market.changes = {('1h', RUN + 2 * HOUR): {'low': 97.0}, ('1h', RUN + 30 * HOUR): {'high': 120.0}}

@@ -28,7 +28,8 @@ Principio: **keep simple BUT smart** (vedi `CLAUDE.md`).
 ### Ogni sera alle 22 (Europe/Rome)
 n8n chiama `/closing`: le operazioni aperte che scadono con la candela 1d di oggi, da chiudere subito invece che alle 8 del
 giorno dopo. Se l'utente non risponde, il giro del mattino ripete l'avviso. Il messaggio arriva anche quando non c'è nulla da
-chiudere. Replay e analisi del portafoglio simulano ancora l'uscita alle 8.
+chiudere. L'ora è `CLOSE_BEFORE`, in ore prima della mezzanotte di Roma; estrazione e analisi del portafoglio simulano la stessa
+uscita. I report senza `close_before` in `run.json` sono di quando si chiudeva alle 8 del giorno dopo.
 
 ### I messaggi (valori di fantasia)
 

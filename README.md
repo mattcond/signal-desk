@@ -141,7 +141,9 @@ I `.pkl` eseguono codice quando vengono letti: usare solo regole estratte da te.
 
 **Ogni giorno: nulla da lanciare.** Il messaggio arriva alle 8:05, anche quando non ci sono segnali. Se non arriva,
 qualcosa è fermo. Alle 22 ne arriva un altro con le operazioni che scadono quel giorno, da chiudere subito; se non rispondi,
-la mattina dopo viene ripetuto. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i
+la mattina dopo viene ripetuto. L'ora si cambia con `CLOSE_BEFORE` in `.env` (ore prima della mezzanotte di Roma) e nel
+flusso; `scripts.portfolio --close-before 4` mostra prima come cambierebbero i risultati, e `close_before` fa lo stesso per
+l'estrazione. Per provarlo subito, eseguire a mano il flusso *giro quotidiano* in n8n: ripeterlo non duplica i
 segnali.
 
 ## Sviluppo

@@ -1,5 +1,6 @@
 """
-Le strategie rigiocate nel passato con il motore del servizio (signal_desk.engine), un giro al giorno.
+Le strategie rigiocate nel passato con il motore del servizio (signal_desk.engine): il giro del mattino e, quando
+un'operazione scade, quello serale.
 
 Limite per titolo, precedenze, limiti di acquisto e scadenze sono quindi quelli reali. Si suppone che l'utente segua ogni
 messaggio appena arriva, e che scarti i segnali "limite di ordini superato". Il limite vale per titolo, quindi ogni titolo
@@ -10,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from signal_desk import data, engine, messages
-from signal_desk.clock import DAY_MS, HOUR_MS, run_time_ms
+from signal_desk.clock import DAY_MS, HOUR_MS, NEXT_MORNING, close_before, close_time_ms, run_time_ms
 from signal_desk.store import ACTIVE, CLOSED
 
 RUN_DELAY_MS = 5 * 60_000            # il giro è alle 8:05: l'ultima candela 1h chiusa è quella delle 7
@@ -103,12 +104,13 @@ def answer(store, market, message, now):
 def simulate(strategies, market, start, end):
     """
     Le operazioni (chiuse e ancora aperte) di un titolo, con le `strategies` già preparate, per i segnali delle candele
-    1d da `start` a `end` (ms). Solleva ValueError se il motore segnala un problema con le candele.
+    1d da `start` a `end` (ms). L'ultimo giorno si ferma al mattino. Solleva ValueError se il motore segnala un problema con le candele.
     """
     store, catalog = MemoryStore(), ({market.symbol: strategies}, [])
     days = market.times['1d']
     any_signal = np.any([s['signal'] for s in strategies], axis=0) if strategies else np.zeros(len(days), bool)
-    for i in range(np.searchsorted(days, start), np.searchsorted(days, end, 'right')):
+    before, last = close_before(), np.searchsorted(days, end, 'right') - 1
+    for i in range(np.searchsorted(days, start), last + 1):
         if not any_signal[i] and not store.active():
             continue                                     # il giro non avrebbe nulla da fare
         now = run_time_ms(int(days[i]) + DAY_MS) + RUN_DELAY_MS
@@ -118,4 +120,14 @@ def simulate(strategies, market, start, end):
             raise ValueError(header['text'].split('\n', 1)[1])
         for message in rest:
             answer(store, market, message, now)
+        today = int(days[i]) + DAY_MS
+        if i < last and before != NEXT_MORNING and any(r['state'] == 'APERTA' and engine.due(today + DAY_MS, r['expires_at'])
+                                                       for r in store.active()):
+            market.now = now = close_time_ms(today, before)
+            try:
+                engine.last_price(market, market.symbol, now)
+            except ValueError:                           # senza candele la sera si chiude la mattina dopo
+                continue
+            for message in engine.closing(store, market, now)[1:]:
+                answer(store, market, message, now)
     return [r for r in store.rows.values() if r['state'] in CLOSED or r['state'] == 'APERTA']
